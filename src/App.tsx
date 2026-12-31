@@ -1,0 +1,1485 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Crown, RotateCcw, Sparkles, Trophy } from 'lucide-react';
+import { BroadcastScreen } from './components/BroadcastScreen';
+import { ChandelierBackdrop } from './components/ChandelierBackdrop';
+import { GameTable } from './components/GameTable';
+import { LinkScreen } from './components/LinkScreen';
+import { TopTabs } from './components/TopTabs';
+import { TransparentComments } from './components/TransparentComments';
+import {
+  WaitingRoomTable,
+  WaitingRosterSlot,
+  WaitingSeatId,
+} from './components/WaitingRoomTable';
+import { WoodenRack } from './components/WoodenRack';
+import {
+  DiscardBoxMap,
+  LiveComment,
+  PlayerId,
+  PlayerInfo,
+  TabId,
+  Tile,
+  VoteEntry,
+} from './types/okey';
+import {
+  playChimeSound,
+  playTileClickSound,
+  playTileDiscardSound,
+  preloadVoices,
+  setVoiceEnabled,
+  speakCommentTurkish,
+  speakTurkish,
+} from './utils/audio';
+import {
+  BotId,
+  createInitialGameData,
+  getOkeyFromIndicator,
+  INITIAL_PLAYERS,
+  isSameFaceAsIndicator,
+  isWinningHand,
+  LIKE_RACE_POOL,
+  TURN_ORDER,
+} from './utils/okeyLogic';
+
+const TURN_DURATION_SECONDS = 30;
+
+const DEFAULT_TABLE_ROSTER: WaitingRosterSlot[] = [
+  { id: 'elif', name: INITIAL_PLAYERS.karsi.name, avatarUrl: INITIAL_PLAYERS.karsi.avatarUrl },
+  { id: 'baran', name: INITIAL_PLAYERS.baran.name, avatarUrl: INITIAL_PLAYERS.baran.avatarUrl },
+  { id: 'zeynep', name: INITIAL_PLAYERS.zeynep.name, avatarUrl: INITIAL_PLAYERS.zeynep.avatarUrl },
+  { id: 'sen', name: INITIAL_PLAYERS.sen.name, avatarUrl: INITIAL_PLAYERS.sen.avatarUrl },
+];
+
+function buildPlayersFromRoster(
+  roster: WaitingRosterSlot[],
+  counts?: Partial<Record<PlayerId, number>>
+): Record<PlayerId, PlayerInfo> {
+  const bySeat = (seatId: WaitingSeatId) => roster.find((r) => r.id === seatId);
+  const karsiSlot = bySeat('elif');
+  const baranSlot = bySeat('baran');
+  const zeynepSlot = bySeat('zeynep');
+  const senSlot = bySeat('sen');
+
+  const karsiName = karsiSlot?.name || INITIAL_PLAYERS.karsi.name;
+  const baranName = baranSlot?.name || INITIAL_PLAYERS.baran.name;
+  const zeynepName = zeynepSlot?.name || INITIAL_PLAYERS.zeynep.name;
+  const senName = senSlot?.name || INITIAL_PLAYERS.sen.name;
+
+  return {
+    karsi: {
+      ...INITIAL_PLAYERS.karsi,
+      name: karsiName,
+      initial: karsiName.charAt(0).toUpperCase(),
+      avatarUrl: karsiSlot ? (karsiSlot.avatarUrl ?? '') : INITIAL_PLAYERS.karsi.avatarUrl,
+      tileCount: counts?.karsi ?? INITIAL_PLAYERS.karsi.tileCount,
+    },
+    baran: {
+      ...INITIAL_PLAYERS.baran,
+      name: baranName,
+      initial: baranName.charAt(0).toUpperCase(),
+      avatarUrl: baranSlot ? (baranSlot.avatarUrl ?? '') : INITIAL_PLAYERS.baran.avatarUrl,
+      tileCount: counts?.baran ?? INITIAL_PLAYERS.baran.tileCount,
+    },
+    zeynep: {
+      ...INITIAL_PLAYERS.zeynep,
+      name: zeynepName,
+      initial: zeynepName.charAt(0).toUpperCase(),
+      avatarUrl: zeynepSlot ? (zeynepSlot.avatarUrl ?? '') : INITIAL_PLAYERS.zeynep.avatarUrl,
+      tileCount: counts?.zeynep ?? INITIAL_PLAYERS.zeynep.tileCount,
+    },
+    sen: {
+      ...INITIAL_PLAYERS.sen,
+      name: senName,
+      initial: senName.charAt(0).toUpperCase(),
+      avatarUrl: senSlot ? (senSlot.avatarUrl ?? '') : INITIAL_PLAYERS.sen.avatarUrl,
+      tileCount: counts?.sen ?? INITIAL_PLAYERS.sen.tileCount,
+    },
+  };
+}
+
+const INITIAL_MISSED: Record<PlayerId, number> = {
+  sen: 0,
+  baran: 0,
+  karsi: 0,
+  zeynep: 0,
+};
+
+const INITIAL_ELIMINATED: Record<PlayerId, boolean> = {
+  sen: false,
+  baran: false,
+  karsi: false,
+  zeynep: false,
+};
+
+function createGameVoteEntries(
+  playersMap: Record<PlayerId, PlayerInfo> = INITIAL_PLAYERS
+): VoteEntry[] {
+  const order: PlayerId[] = ['sen', 'zeynep', 'baran', 'karsi'];
+  return order.map((pid) => ({
+    id: pid,
+    name: playersMap[pid].name,
+    votes: 0,
+  }));
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function commentMentionsPlayerName(
+  commentText: string,
+  playerName: string
+): boolean {
+  const normalizedComment = commentText.toLocaleLowerCase('tr-TR');
+  const full = playerName.toLocaleLowerCase('tr-TR').trim();
+  const clean = full.replace(/_\d+$/, '').replace(/_/g, ' ').trim();
+  const candidates = Array.from(new Set([full, clean].filter(Boolean)));
+  const boundary = 'a-z0-9_çğıöşü';
+
+  return candidates.some((candidate) => {
+    const pattern = new RegExp(
+      `(?:^|[^${boundary}])${escapeRegex(candidate)}(?:$|[^${boundary}])`,
+      'i'
+    );
+    return pattern.test(normalizedComment);
+  });
+}
+
+function getNextActivePlayer(
+  current: PlayerId,
+  eliminated: Record<PlayerId, boolean>
+): PlayerId {
+  const startIdx = TURN_ORDER.indexOf(current);
+  for (let step = 1; step <= TURN_ORDER.length; step += 1) {
+    const candidate = TURN_ORDER[(startIdx + step) % TURN_ORDER.length];
+    if (!eliminated[candidate]) return candidate;
+  }
+  return current;
+}
+
+function getPreviousDiscardKey(bot: BotId): keyof DiscardBoxMap {
+  // Turn cycle: zeynep -> sen -> baran -> karsi -> zeynep
+  if (bot === 'baran') return 'bottomRight'; // Sen -> Baran
+  if (bot === 'karsi') return 'topRight'; // Baran -> Kral_Okey
+  return 'topLeft'; // Kral_Okey -> Zeynep
+}
+
+function getBotDiscardBoxKey(bot: BotId): keyof DiscardBoxMap {
+  if (bot === 'baran') return 'topRight';
+  if (bot === 'karsi') return 'topLeft';
+  return 'bottomLeft';
+}
+
+function pickBotDiscardIndex(hand: Tile[]): number {
+  // Prefer discarding an isolated non-okey, non-fake-okey tile
+  let bestIdx = 0;
+  let lowestScore = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < hand.length; i += 1) {
+    const t = hand[i];
+    if (t.isOkey) continue;
+    let score = t.isFakeOkey ? 20 : 0;
+    for (let j = 0; j < hand.length; j += 1) {
+      if (i === j) continue;
+      const other = hand[j];
+      if (other.isOkey) continue;
+      if (other.color === t.color && Math.abs(other.value - t.value) <= 2) {
+        score += 3 - Math.abs(other.value - t.value);
+      }
+      if (other.value === t.value && other.color !== t.color) {
+        score += 2;
+      }
+      if (other.value === t.value && other.color === t.color) {
+        score += 2;
+      }
+    }
+    if (score < lowestScore) {
+      lowestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+function findWinningDiscardIndex(
+  hand: Tile[],
+  okeySpec: { color: Tile['color']; value: number }
+): number {
+  if (hand.length !== 15) return -1;
+  // Prefer non-okey discard if both win, otherwise allow finishing by discarding Okey
+  let okeyWinIdx = -1;
+  for (let i = 0; i < hand.length; i += 1) {
+    const remaining = [...hand.slice(0, i), ...hand.slice(i + 1)];
+    if (isWinningHand(remaining, okeySpec)) {
+      if (!hand[i].isOkey) return i;
+      okeyWinIdx = i;
+    }
+  }
+  return okeyWinIdx;
+}
+
+const INITIAL_LIVE_COMMENTS: LiveComment[] = [
+  { id: 'init-1', author: 'izleyici34', text: 'Hadi Sen, bu el senin!' },
+  { id: 'init-2', author: 'okeyci_ali', text: 'Güzel taşlar gelmiş' },
+];
+
+const TEST_FAKE_COMMENTS: { author: string; text: string }[] = [
+  { author: 'merve_ist', text: 'Harika el geldi!' },
+  { author: 'can_okey', text: 'Taşları çok güzel dizmişsin' },
+  { author: 'selin_34', text: '4921' }, // Code comment: visible on screen, never spoken
+  { author: 'burak07', text: 'Bu el kesin senin!' },
+  { author: 'ayse.k', text: 'Çok şık masa olmuş' },
+  { author: 'kerem_tv', text: '7315' }, // Code comment: visible on screen, never spoken
+  { author: 'derya_x', text: 'Zeynep dikkat et!' },
+];
+
+function isCodeComment(text: string): boolean {
+  return /\b\d{4}\b/.test(text);
+}
+
+function formatTurnAnnouncement(rawName: string): string {
+  // Clean handle suffixes/underscores for natural Turkish pronunciation (e.g. Baran_07 -> Baran, Kral_Okey -> Kral Okey)
+  const spokenName = (rawName || '').replace(/_\d+$/, '').replace(/_/g, ' ').trim();
+  if (!spokenName) return 'Sıra sende.';
+  const lower = spokenName.toLocaleLowerCase('tr-TR');
+  const lastChar = lower.charAt(lower.length - 1);
+  const hardConsonants = 'fstkçşhp';
+  const suffixStart = hardConsonants.includes(lastChar) ? 't' : 'd';
+
+  let lastVowel = 'e';
+  for (let i = lower.length - 1; i >= 0; i -= 1) {
+    const ch = lower.charAt(i);
+    if ('aıoueiöü'.includes(ch)) {
+      lastVowel = ch;
+      break;
+    }
+  }
+  const suffixVowel = 'aıou'.includes(lastVowel) ? 'a' : 'e';
+  return `Sıra ${spokenName}'${suffixStart}${suffixVowel}.`;
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<TabId>('oyun');
+  const [initialData] = useState(() => createInitialGameData());
+
+  const [tableRoster, setTableRoster] =
+    useState<WaitingRosterSlot[]>(DEFAULT_TABLE_ROSTER);
+  const [players, setPlayers] = useState<Record<PlayerId, PlayerInfo>>(() =>
+    buildPlayersFromRoster(DEFAULT_TABLE_ROSTER, {
+      sen: initialData.rackSlots.filter(Boolean).length,
+      zeynep: initialData.botHands.zeynep.length,
+      baran: initialData.botHands.baran.length,
+      karsi: initialData.botHands.karsi.length,
+    })
+  );
+
+  const [indicatorTile, setIndicatorTile] = useState<Tile>(
+    initialData.indicatorTile
+  );
+  const [deck, setDeck] = useState<Tile[]>(initialData.deck);
+  const [rackSlots, setRackSlots] = useState<(Tile | null)[]>(
+    initialData.rackSlots
+  );
+  const [moveCount, setMoveCount] = useState(100);
+  const [activeTurn, setActiveTurn] = useState<PlayerId>('sen');
+  // Starting player (Sen) receives 15 tiles, so first turn must discard without drawing
+  const [hasDrawnThisTurn, setHasDrawnThisTurn] = useState(true);
+  const [senHasDiscardedOnce, setSenHasDiscardedOnce] = useState(false);
+  const [indicatorDeclaredBy, setIndicatorDeclaredBy] = useState<string | null>(
+    null
+  );
+  const [tableBanner, setTableBanner] = useState<string | null>(null);
+  const [turnSecondsLeft, setTurnSecondsLeft] = useState(TURN_DURATION_SECONDS);
+  const [missedByPlayer, setMissedByPlayer] =
+    useState<Record<PlayerId, number>>(INITIAL_MISSED);
+  const [eliminatedPlayers, setEliminatedPlayers] =
+    useState<Record<PlayerId, boolean>>(INITIAL_ELIMINATED);
+  const [keptWinnerName, setKeptWinnerName] = useState<string | null>(null);
+  const [keptWinnerAvatarUrl, setKeptWinnerAvatarUrl] = useState<string | null>(
+    null
+  );
+  const [keptWinnerSeatId, setKeptWinnerSeatId] =
+    useState<WaitingSeatId | null>(null);
+  const [kickedLoserNames, setKickedLoserNames] = useState<string[]>([]);
+  const [winner, setWinner] = useState<PlayerInfo | null>(null);
+  const [finishedWithOkey, setFinishedWithOkey] = useState(false);
+  const [isDrawGame, setIsDrawGame] = useState(false);
+  const [drawCountdown, setDrawCountdown] = useState(30);
+  const [voteEntries, setVoteEntries] = useState<VoteEntry[]>(() =>
+    createGameVoteEntries(INITIAL_PLAYERS)
+  );
+  const gameEnded = winner !== null || isDrawGame;
+
+  const [discards, setDiscards] = useState<DiscardBoxMap>(initialData.discards);
+  const [isDraggingTile, setIsDraggingTile] = useState(false);
+  const [isDragOverDiscard, setIsDragOverDiscard] = useState(false);
+  const [zeynepDragHoverSlot, setZeynepDragHoverSlot] = useState<number | null>(
+    null
+  );
+  const [comments, setComments] = useState<LiveComment[]>(INITIAL_LIVE_COMMENTS);
+  const [isLinkCodeInComments, setIsLinkCodeInComments] = useState(false);
+
+  const rackRef = useRef(rackSlots);
+  const deckRef = useRef(deck);
+  const botHandsRef = useRef<Record<BotId, Tile[]>>(initialData.botHands);
+  const botTurnCountRef = useRef<Record<BotId, number>>({
+    zeynep: 0,
+    baran: 0,
+    karsi: 0,
+  });
+  const discardsRef = useRef(discards);
+  const hasDrawnRef = useRef(hasDrawnThisTurn);
+  const activeTurnRef = useRef(activeTurn);
+  const missedByPlayerRef = useRef(missedByPlayer);
+  const eliminatedRef = useRef(eliminatedPlayers);
+  const lastFiveSpokenRef = useRef<string | null>(null);
+  const prevTurnRef = useRef<PlayerId>('sen');
+  const fakeCommentIdxRef = useRef(0);
+  const discardBoxRef = useRef<HTMLDivElement | null>(null);
+  const rackSlotRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const turnTimersRef = useRef<number[]>([]);
+  const bannerTimerRef = useRef<number | null>(null);
+  const tableRosterRef = useRef<WaitingRosterSlot[]>(tableRoster);
+  const playersRef = useRef(players);
+  const indicatorRef = useRef(indicatorTile);
+  const indicatorDeclaredRef = useRef<string | null>(indicatorDeclaredBy);
+  const activeTabRef = useRef<TabId>(activeTab);
+  const lastOkeySpokenAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    rackRef.current = rackSlots;
+  }, [rackSlots]);
+  useEffect(() => {
+    deckRef.current = deck;
+  }, [deck]);
+  useEffect(() => {
+    discardsRef.current = discards;
+  }, [discards]);
+  useEffect(() => {
+    hasDrawnRef.current = hasDrawnThisTurn;
+  }, [hasDrawnThisTurn]);
+  useEffect(() => {
+    activeTurnRef.current = activeTurn;
+  }, [activeTurn]);
+  useEffect(() => {
+    missedByPlayerRef.current = missedByPlayer;
+  }, [missedByPlayer]);
+  useEffect(() => {
+    eliminatedRef.current = eliminatedPlayers;
+  }, [eliminatedPlayers]);
+  useEffect(() => {
+    tableRosterRef.current = tableRoster;
+  }, [tableRoster]);
+  useEffect(() => {
+    playersRef.current = players;
+  }, [players]);
+  useEffect(() => {
+    indicatorRef.current = indicatorTile;
+  }, [indicatorTile]);
+  useEffect(() => {
+    indicatorDeclaredRef.current = indicatorDeclaredBy;
+  }, [indicatorDeclaredBy]);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    if (activeTab === 'oyun') {
+      const currentPlayers = playersRef.current;
+      const order: PlayerId[] = ['sen', 'zeynep', 'baran', 'karsi'];
+      setVoteEntries((prev) => {
+        const matchesGame =
+          prev.length === 4 &&
+          order.every((pid) =>
+            prev.some((entry) => entry.id === pid && entry.name === currentPlayers[pid].name)
+          );
+        return matchesGame ? prev : createGameVoteEntries(currentPlayers);
+      });
+    }
+  }, [activeTab]);
+
+  // Preload Turkish female voices so all broadcast announcements play cleanly from the first moment
+  useEffect(() => {
+    setVoiceEnabled(true);
+    preloadVoices();
+  }, []);
+
+  const showTableBanner = useCallback((message: string, durationMs = 3000) => {
+    if (bannerTimerRef.current) {
+      window.clearTimeout(bannerTimerRef.current);
+    }
+    setTableBanner(message);
+    bannerTimerRef.current = window.setTimeout(() => {
+      setTableBanner(null);
+      bannerTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const appendLiveComment = useCallback(
+    (author: string, text: string, interrupt = false) => {
+      const id = `c-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      setComments((prev) => [...prev.slice(-14), { id, author, text }]);
+      setVoteEntries((prev) =>
+        prev.map((entry) =>
+          commentMentionsPlayerName(text, entry.name)
+            ? { ...entry, votes: entry.votes + 1 }
+            : entry
+        )
+      );
+      if (/\b8472\b/.test(text)) {
+        setIsLinkCodeInComments(true);
+      }
+      if (!isCodeComment(text)) {
+        speakCommentTurkish(`${author}, ${text}`, {
+          rate: 1.0,
+          pitch: 1.18,
+        });
+      }
+    },
+    []
+  );
+
+  const handleSubmitComment = useCallback(
+    (text: string) => {
+      appendLiveComment('Sen', text, true);
+    },
+    [appendLiveComment]
+  );
+
+  // Test: every 10 seconds add a fake comment on Oyun & Yayın screens
+  useEffect(() => {
+    if (activeTab !== 'oyun' && activeTab !== 'yayin') return;
+    const interval = window.setInterval(() => {
+      const next =
+        TEST_FAKE_COMMENTS[fakeCommentIdxRef.current % TEST_FAKE_COMMENTS.length];
+      fakeCommentIdxRef.current += 1;
+      appendLiveComment(next.author, next.text, false);
+    }, 10000);
+    return () => window.clearInterval(interval);
+  }, [activeTab, appendLiveComment]);
+
+  const clearTurnTimers = useCallback(() => {
+    turnTimersRef.current.forEach((id) => window.clearTimeout(id));
+    turnTimersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearTurnTimers();
+      if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
+    };
+  }, [clearTurnTimers]);
+
+  // Declare winner and announce exact Turkish voice line
+  const declareWinner = useCallback(
+    (playerId: PlayerId, usedOkeyToFinish = false) => {
+      const winPlayer = playersRef.current[playerId];
+      clearTurnTimers();
+      setFinishedWithOkey(usedOkeyToFinish);
+      setWinner(winPlayer);
+      playChimeSound();
+      speakTurkish(`Tebrikler, kazanan ${winPlayer.name}, yerini korudu.`, {
+        rate: 1.0,
+        pitch: 1.18,
+        interrupt: true,
+      });
+    },
+    [clearTurnTimers]
+  );
+
+  const triggerDrawGame = useCallback(() => {
+    clearTurnTimers();
+    setDrawCountdown(30);
+    setIsDrawGame(true);
+    playChimeSound();
+    speakTurkish('Oyunun kazananı olmadı.', {
+      rate: 1.0,
+      pitch: 1.18,
+      interrupt: true,
+    });
+  }, [clearTurnTimers]);
+
+  // Declare Gösterge (+10 points banner when a player holds the matching indicator copy on opening round)
+  const declareIndicator = useCallback(
+    (playerId: PlayerId) => {
+      if (indicatorDeclaredRef.current) return;
+      const name = playersRef.current[playerId].name;
+      indicatorDeclaredRef.current = name;
+      setIndicatorDeclaredBy(name);
+      playChimeSound();
+      showTableBanner(`${name} gösterge yaptı! (+10 puan)`, 4200);
+      speakTurkish(`${name} gösterge yaptı!`, {
+        rate: 1.0,
+        pitch: 1.18,
+        interrupt: true,
+      });
+    },
+    [showTableBanner]
+  );
+
+  // Free drag-and-drop move or swap on the 3-row brown wooden rack
+  const handleMoveOrSwap = useCallback((fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex) return;
+    setRackSlots((prev) => {
+      const copy = [...prev];
+      const moving = copy[fromIndex];
+      if (!moving) return prev;
+      const target = copy[toIndex];
+      copy[toIndex] = moving;
+      copy[fromIndex] = target;
+      return copy;
+    });
+    setMoveCount((prev) => prev + 1);
+    playTileClickSound();
+  }, []);
+
+  // Draw 1 tile from center DESTE — strictly ONCE per turn (locked if not Sen's turn or eliminated)
+  const handleDrawTile = useCallback(() => {
+    if (
+      gameEnded ||
+      eliminatedRef.current.sen ||
+      activeTurnRef.current !== 'sen' ||
+      hasDrawnRef.current
+    ) {
+      return;
+    }
+    const currentDeck = deckRef.current;
+    if (currentDeck.length === 0) {
+      triggerDrawGame();
+      return;
+    }
+
+    const currentCount = rackRef.current.filter(Boolean).length;
+    if (currentCount >= 15) return;
+
+    const emptyIdx = rackRef.current.findIndex((s) => s === null);
+    if (emptyIdx === -1) return;
+
+    // Lock synchronously so player cannot draw twice or also take Zeynep's discard
+    hasDrawnRef.current = true;
+    setHasDrawnThisTurn(true);
+
+    const drawn = currentDeck[currentDeck.length - 1];
+    deckRef.current = currentDeck.slice(0, -1);
+    setDeck(deckRef.current);
+
+    const nextRack = [...rackRef.current];
+    nextRack[emptyIdx] = drawn;
+    rackRef.current = nextRack;
+    setRackSlots(nextRack);
+
+    setMoveCount((prev) => prev + 1);
+    if (drawn.isOkey || drawn.isFakeOkey) {
+      if (activeTabRef.current === 'oyun') {
+        lastOkeySpokenAtRef.current = Date.now();
+        playChimeSound();
+        speakTurkish('Okey çıktı.', {
+          rate: 1.0,
+          pitch: 1.18,
+          interrupt: true,
+        });
+      }
+    } else {
+      playTileClickSound();
+    }
+  }, [gameEnded, triggerDrawGame]);
+
+  // Take Zeynep's thrown tile from bottom-left box (tap or drag-and-drop onto rack)
+  // Counts as the turn's 1 draw so deck/TAŞ ÇEK is locked until discarding!
+  const handleTakeFromZeynep = useCallback(
+    (targetSlotIndex?: number) => {
+      if (
+        gameEnded ||
+        eliminatedRef.current.sen ||
+        activeTurnRef.current !== 'sen' ||
+        hasDrawnRef.current
+      ) {
+        return;
+      }
+      const thrown = discardsRef.current.bottomLeft;
+      if (!thrown) return;
+
+      const currentCount = rackRef.current.filter(Boolean).length;
+      if (currentCount >= 15) return;
+
+      const hasEmptySlot = rackRef.current.some((s) => s === null);
+      if (!hasEmptySlot) return;
+
+      hasDrawnRef.current = true;
+      setHasDrawnThisTurn(true);
+      setZeynepDragHoverSlot(null);
+
+      const nextDiscards = { ...discardsRef.current, bottomLeft: null };
+      discardsRef.current = nextDiscards;
+      setDiscards(nextDiscards);
+
+      const nextRack = [...rackRef.current];
+      if (
+        targetSlotIndex !== undefined &&
+        targetSlotIndex >= 0 &&
+        targetSlotIndex < 24 &&
+        nextRack[targetSlotIndex] === null
+      ) {
+        nextRack[targetSlotIndex] = thrown;
+      } else {
+        const idx = nextRack.findIndex((s) => s === null);
+        if (idx !== -1) nextRack[idx] = thrown;
+      }
+      rackRef.current = nextRack;
+      setRackSlots(nextRack);
+
+      setMoveCount((prev) => prev + 1);
+      if (thrown.isOkey || thrown.isFakeOkey) {
+        if (activeTabRef.current === 'oyun') {
+          lastOkeySpokenAtRef.current = Date.now();
+          playChimeSound();
+          speakTurkish('Okey çıktı.', {
+            rate: 1.0,
+            pitch: 1.18,
+            interrupt: true,
+          });
+        }
+      } else {
+        playTileClickSound();
+      }
+    },
+    [gameEnded]
+  );
+
+  // Pass turn to next non-eliminated player and reset the 25-second turn ring
+  const advanceToNextPlayer = useCallback(
+    (fromPlayer: PlayerId, nextEliminated?: Record<PlayerId, boolean>) => {
+      const elimMap = nextEliminated ?? eliminatedRef.current;
+      const alivePlayers = TURN_ORDER.filter((p) => !elimMap[p]);
+      if (alivePlayers.length <= 1) {
+        if (alivePlayers.length === 1) {
+          declareWinner(alivePlayers[0], false);
+        }
+        return;
+      }
+
+      const nextPlayer = getNextActivePlayer(fromPlayer, elimMap);
+      lastFiveSpokenRef.current = null;
+      setTurnSecondsLeft(TURN_DURATION_SECONDS);
+      if (nextPlayer === 'sen') {
+        hasDrawnRef.current = false;
+        setHasDrawnThisTurn(false);
+      }
+      setActiveTurn(nextPlayer);
+    },
+    [declareWinner]
+  );
+
+  // Authentic bot turn using each bot's real 14-tile hand and the shared 48-tile deck
+  const performBotTurn = useCallback(
+    (bot: BotId, isTimeoutAuto = false) => {
+      if (gameEnded) return;
+      const hand = [...botHandsRef.current[bot]];
+      const prevBoxKey = getPreviousDiscardKey(bot);
+      const outBoxKey = getBotDiscardBoxKey(bot);
+      const okeySpec = getOkeyFromIndicator(indicatorRef.current);
+
+      // Opening-round Gösterge check for bots
+      if (
+        !indicatorDeclaredRef.current &&
+        botTurnCountRef.current[bot] === 0 &&
+        hand.some((t) => isSameFaceAsIndicator(t, indicatorRef.current))
+      ) {
+        declareIndicator(bot);
+      }
+      botTurnCountRef.current[bot] += 1;
+
+      // DRAW phase: either take previous player's discard OR draw 1 from center deck (never both)
+      const incomingDiscard = discardsRef.current[prevBoxKey];
+      const wantsIncoming =
+        Boolean(incomingDiscard) &&
+        !isTimeoutAuto &&
+        (Boolean(incomingDiscard?.isOkey) ||
+          hand.some(
+            (t) =>
+              incomingDiscard &&
+              (t.color === incomingDiscard.color &&
+                Math.abs(t.value - incomingDiscard.value) <= 1)
+          ));
+
+      let nextDiscards = { ...discardsRef.current };
+
+      if (wantsIncoming && incomingDiscard) {
+        hand.push(incomingDiscard);
+        nextDiscards[prevBoxKey] = null;
+      } else {
+        const currentDeck = deckRef.current;
+        if (currentDeck.length === 0) {
+          triggerDrawGame();
+          return;
+        }
+        const drawn = currentDeck[currentDeck.length - 1];
+        deckRef.current = currentDeck.slice(0, -1);
+        setDeck(deckRef.current);
+        hand.push(drawn);
+
+        if ((drawn.isOkey || drawn.isFakeOkey) && activeTabRef.current === 'oyun') {
+          lastOkeySpokenAtRef.current = Date.now();
+          playChimeSound();
+          speakTurkish('Okey çıktı.', {
+            rate: 1.0,
+            pitch: 1.18,
+            interrupt: false,
+          });
+        }
+      }
+
+      // Check if bot holds a real winning hand after drawing!
+      const winDiscardIdx = findWinningDiscardIndex(hand, okeySpec);
+      if (winDiscardIdx !== -1 && !isTimeoutAuto) {
+        const [finishingTile] = hand.splice(winDiscardIdx, 1);
+        botHandsRef.current[bot] = hand;
+        nextDiscards[outBoxKey] = finishingTile;
+        discardsRef.current = nextDiscards;
+        setDiscards(nextDiscards);
+        setPlayers((prev) => ({
+          ...prev,
+          [bot]: { ...prev[bot], tileCount: hand.length },
+        }));
+        playTileDiscardSound();
+        declareWinner(bot, Boolean(finishingTile.isOkey));
+        return;
+      }
+
+      // Normal discard: throw 1 real tile from hand to the next player's box
+      const discardIdx = pickBotDiscardIndex(hand);
+      const [thrown] = hand.splice(discardIdx, 1);
+      botHandsRef.current[bot] = hand;
+
+      nextDiscards[outBoxKey] = thrown;
+      discardsRef.current = nextDiscards;
+      setDiscards(nextDiscards);
+      setPlayers((prev) => ({
+        ...prev,
+        [bot]: { ...prev[bot], tileCount: hand.length },
+      }));
+      setMoveCount((prev) => prev + 1);
+      playTileDiscardSound();
+      advanceToNextPlayer(bot);
+    },
+    [gameEnded, declareIndicator, triggerDrawGame, declareWinner, advanceToNextPlayer]
+  );
+
+  // Drag a tile from rack onto bottom-right discard box (or auto-discard on timeout)
+  const executeDiscardFromSlot = useCallback(
+    (fromIndex: number, isTimeoutAuto: boolean) => {
+      if (
+        gameEnded ||
+        eliminatedRef.current.sen ||
+        activeTurnRef.current !== 'sen'
+      ) {
+        return;
+      }
+      const tile = rackRef.current[fromIndex];
+      if (!tile) return;
+
+      const currentCount = rackRef.current.filter(Boolean).length;
+
+      // Enforce draw-before-discard rule on manual discards (player must hold 15 tiles to discard)
+      if (!isTimeoutAuto && currentCount < 15) {
+        showTableBanner('Önce taş çekmelisin!');
+        speakTurkish('Önce taş çekmelisin.', {
+          rate: 1.0,
+          pitch: 1.18,
+          interrupt: true,
+        });
+        return;
+      }
+
+      if (!isTimeoutAuto) {
+        missedByPlayerRef.current = { ...missedByPlayerRef.current, sen: 0 };
+        setMissedByPlayer((prev) => ({ ...prev, sen: 0 }));
+      }
+
+      const nextSlots = [...rackRef.current];
+      nextSlots[fromIndex] = null;
+      rackRef.current = nextSlots;
+      setRackSlots(nextSlots);
+
+      const nextDiscards = { ...discardsRef.current, bottomRight: tile };
+      discardsRef.current = nextDiscards;
+      setDiscards(nextDiscards);
+      setSenHasDiscardedOnce(true);
+      setMoveCount((prev) => prev + 1);
+      playTileDiscardSound();
+
+      // Check real win condition: remaining 14 tiles form valid sets/runs or 7 pairs
+      const remainingTiles = nextSlots.filter((t): t is Tile => Boolean(t));
+      const okeySpec = getOkeyFromIndicator(indicatorRef.current);
+      if (
+        !isTimeoutAuto &&
+        remainingTiles.length === 14 &&
+        isWinningHand(remainingTiles, okeySpec)
+      ) {
+        declareWinner('sen', Boolean(tile.isOkey));
+        return;
+      }
+
+      // If deck is already empty and nobody finished after this discard, keep going only if discard can be taken
+      clearTurnTimers();
+      advanceToNextPlayer('sen');
+    },
+    [gameEnded, showTableBanner, clearTurnTimers, advanceToNextPlayer, declareWinner]
+  );
+
+  // Explicit "Bitir" attempt: strictly locked when it is NOT Sen's turn
+  const handleAttemptFinish = useCallback(() => {
+    if (
+      gameEnded ||
+      eliminatedRef.current.sen ||
+      activeTurnRef.current !== 'sen'
+    ) {
+      return;
+    }
+    const okeySpec = getOkeyFromIndicator(indicatorRef.current);
+    const tiles = rackRef.current.filter((t): t is Tile => Boolean(t));
+
+    if (tiles.length === 15) {
+      const slotEntries = rackRef.current
+        .map((t, idx) => (t ? { t, idx } : null))
+        .filter((e): e is { t: Tile; idx: number } => Boolean(e));
+
+      let winIdx = -1;
+      for (const entry of slotEntries) {
+        const rest = slotEntries
+          .filter((other) => other.idx !== entry.idx)
+          .map((other) => other.t);
+        if (isWinningHand(rest, okeySpec)) {
+          if (!entry.t.isOkey) {
+            winIdx = entry.idx;
+            break;
+          }
+          winIdx = entry.idx;
+        }
+      }
+
+      if (winIdx !== -1) {
+        executeDiscardFromSlot(winIdx, false);
+        return;
+      }
+    } else if (tiles.length === 14 && isWinningHand(tiles, okeySpec)) {
+      declareWinner('sen', false);
+      return;
+    }
+
+    // Invalid finish: do NOT end the game, keep tile in rack, alert visually & verbally
+    playTileClickSound();
+    showTableBanner('Bu el bitmez!', 3200);
+    speakTurkish('Bu el bitmez.', {
+      rate: 1.0,
+      pitch: 1.18,
+      interrupt: true,
+    });
+  }, [gameEnded, executeDiscardFromSlot, declareWinner, showTableBanner]);
+
+  const handleDiscardTile = useCallback(
+    (fromIndex: number) => {
+      executeDiscardFromSlot(fromIndex, false);
+    },
+    [executeDiscardFromSlot]
+  );
+
+  // Bot turns play after 2.6s so the female turn announcement completes naturally after turn changes
+  useEffect(() => {
+    if (activeTab !== 'oyun' || gameEnded || activeTurn === 'sen') return;
+    if (eliminatedPlayers[activeTurn]) {
+      advanceToNextPlayer(activeTurn);
+      return;
+    }
+
+    const aliveCount = TURN_ORDER.filter((p) => !eliminatedPlayers[p]).length;
+    if (aliveCount <= 1) return;
+
+    const botTimer = window.setTimeout(() => {
+      performBotTurn(activeTurn as BotId, false);
+    }, 2600);
+
+    return () => window.clearTimeout(botTimer);
+  }, [
+    activeTab,
+    gameEnded,
+    activeTurn,
+    eliminatedPlayers,
+    performBotTurn,
+    advanceToNextPlayer,
+  ]);
+
+  // Speak turn announcement with the player's name strictly when the turn genuinely switches to them
+  useEffect(() => {
+    const prev = prevTurnRef.current;
+    prevTurnRef.current = activeTurn;
+    if (
+      activeTab === 'oyun' &&
+      !gameEnded &&
+      !eliminatedPlayers[activeTurn] &&
+      prev !== activeTurn
+    ) {
+      const playerName = playersRef.current[activeTurn].name;
+      const okeySpokenRecently = Date.now() - lastOkeySpokenAtRef.current < 1500;
+      speakTurkish(formatTurnAnnouncement(playerName), {
+        rate: 1.0,
+        pitch: 1.18,
+        interrupt: !okeySpokenRecently,
+      });
+    }
+  }, [activeTurn, activeTab, gameEnded, eliminatedPlayers]);
+
+  // Speak "Son 5 saniye." once per turn when countdown hits 5 seconds
+  useEffect(() => {
+    if (activeTab !== 'oyun' || gameEnded || eliminatedPlayers[activeTurn]) {
+      return;
+    }
+    const key = `${activeTurn}-${moveCount}`;
+    if (turnSecondsLeft === 5 && lastFiveSpokenRef.current !== key) {
+      lastFiveSpokenRef.current = key;
+      speakTurkish('Son 5 saniye.', {
+        rate: 1.05,
+        pitch: 1.18,
+        interrupt: true,
+      });
+    }
+  }, [
+    activeTab,
+    gameEnded,
+    activeTurn,
+    turnSecondsLeft,
+    moveCount,
+    eliminatedPlayers,
+  ]);
+
+  // 40-second turn timer: 1st timeout auto-draws (if needed) & auto-discards, 2nd eliminates ONLY that player
+  useEffect(() => {
+    if (activeTab !== 'oyun' || gameEnded || eliminatedPlayers[activeTurn]) {
+      return;
+    }
+
+    if (turnSecondsLeft <= 0) {
+      const currentMissed = missedByPlayerRef.current[activeTurn] ?? 0;
+      if (currentMissed >= 1) {
+        // 2nd timeout -> eliminate ONLY this player, remaining 3 keep playing!
+        const nextEliminated = {
+          ...eliminatedRef.current,
+          [activeTurn]: true,
+        };
+        eliminatedRef.current = nextEliminated;
+        setEliminatedPlayers(nextEliminated);
+
+        const nextMissed = {
+          ...missedByPlayerRef.current,
+          [activeTurn]: 2,
+        };
+        missedByPlayerRef.current = nextMissed;
+        setMissedByPlayer(nextMissed);
+
+        const playerName = playersRef.current[activeTurn].name;
+        speakTurkish(`${playerName} oyundan atıldı.`, {
+          rate: 1.0,
+          pitch: 1.18,
+        });
+        advanceToNextPlayer(activeTurn, nextEliminated);
+      } else {
+        // 1st timeout -> mark 1/2 and auto-draw (if needed) + auto-discard
+        const nextMissed = {
+          ...missedByPlayerRef.current,
+          [activeTurn]: 1,
+        };
+        missedByPlayerRef.current = nextMissed;
+        setMissedByPlayer(nextMissed);
+
+        if (activeTurn === 'sen') {
+          // If Sen hasn't drawn yet this turn (14 tiles), draw 1 automatically first
+          const senCount = rackRef.current.filter(Boolean).length;
+          if (senCount < 15 && deckRef.current.length > 0) {
+            const top = deckRef.current[deckRef.current.length - 1];
+            deckRef.current = deckRef.current.slice(0, -1);
+            setDeck(deckRef.current);
+            const emptyIdx = rackRef.current.findIndex((s) => s === null);
+            if (emptyIdx !== -1) {
+              const nextRack = [...rackRef.current];
+              nextRack[emptyIdx] = top;
+              rackRef.current = nextRack;
+              setRackSlots(nextRack);
+            }
+          } else if (senCount < 15 && deckRef.current.length === 0) {
+            triggerDrawGame();
+            return;
+          }
+
+          const lastIdx = rackRef.current
+            .map((t, i) => (t && !t.isOkey ? i : -1))
+            .filter((i) => i !== -1)
+            .pop();
+          const fallbackIdx = rackRef.current
+            .map((t, i) => (t ? i : -1))
+            .filter((i) => i !== -1)
+            .pop();
+          const idxToDrop = lastIdx ?? fallbackIdx;
+          if (idxToDrop !== undefined) {
+            executeDiscardFromSlot(idxToDrop, true);
+          } else {
+            advanceToNextPlayer('sen');
+          }
+        } else {
+          performBotTurn(activeTurn as BotId, true);
+        }
+      }
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setTurnSecondsLeft((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeTab,
+    gameEnded,
+    activeTurn,
+    turnSecondsLeft,
+    eliminatedPlayers,
+    executeDiscardFromSlot,
+    performBotTurn,
+    triggerDrawGame,
+    advanceToNextPlayer,
+  ]);
+
+  const handleDragStatusChange = useCallback(
+    (isDragging: boolean, isOverDiscard: boolean) => {
+      setIsDraggingTile(isDragging);
+      setIsDragOverDiscard(isOverDiscard);
+    },
+    []
+  );
+
+  const resetHandState = useCallback(() => {
+    clearTurnTimers();
+    const fresh = createInitialGameData();
+    botHandsRef.current = fresh.botHands;
+    botTurnCountRef.current = { zeynep: 0, baran: 0, karsi: 0 };
+    deckRef.current = fresh.deck;
+    rackRef.current = fresh.rackSlots;
+    discardsRef.current = fresh.discards;
+    indicatorRef.current = fresh.indicatorTile;
+    indicatorDeclaredRef.current = null;
+
+    const nextPlayers = buildPlayersFromRoster(tableRosterRef.current, {
+      sen: fresh.rackSlots.filter(Boolean).length,
+      zeynep: fresh.botHands.zeynep.length,
+      baran: fresh.botHands.baran.length,
+      karsi: fresh.botHands.karsi.length,
+    });
+    playersRef.current = nextPlayers;
+    setPlayers(nextPlayers);
+    setIndicatorTile(fresh.indicatorTile);
+    setDeck(fresh.deck);
+    setRackSlots(fresh.rackSlots);
+    setDiscards(fresh.discards);
+    setMoveCount(100);
+    // Starting player (Sen) receives 15 tiles, so first turn must discard without drawing
+    hasDrawnRef.current = true;
+    setHasDrawnThisTurn(true);
+    setSenHasDiscardedOnce(false);
+    setIndicatorDeclaredBy(null);
+    setTableBanner(null);
+    missedByPlayerRef.current = INITIAL_MISSED;
+    setMissedByPlayer(INITIAL_MISSED);
+    eliminatedRef.current = INITIAL_ELIMINATED;
+    setEliminatedPlayers(INITIAL_ELIMINATED);
+    lastFiveSpokenRef.current = null;
+    setTurnSecondsLeft(TURN_DURATION_SECONDS);
+    setActiveTurn('sen');
+    prevTurnRef.current = 'sen';
+    setIsDraggingTile(false);
+    setIsDragOverDiscard(false);
+    setZeynepDragHoverSlot(null);
+    setWinner(null);
+    setFinishedWithOkey(false);
+    setIsDrawGame(false);
+    setDrawCountdown(30);
+    setVoteEntries(createGameVoteEntries(nextPlayers));
+  }, [clearTurnTimers]);
+
+  const handleBroadcastPlayersChange = useCallback(
+    (
+      nextPlayers: {
+        id: string;
+        seatIndex: number;
+        name: string;
+        avatarUrl?: string;
+      }[]
+    ) => {
+      const seatOrder: WaitingSeatId[] = ['elif', 'baran', 'zeynep', 'sen'];
+      const nextRoster: WaitingRosterSlot[] = seatOrder.map((seatId, idx) => {
+        const match = nextPlayers.find((p) => p.seatIndex === idx) ?? nextPlayers[idx];
+        const fallback = DEFAULT_TABLE_ROSTER[idx];
+        return {
+          id: seatId,
+          name: match?.name || fallback.name,
+          avatarUrl: match ? (match.avatarUrl ?? '') : fallback.avatarUrl,
+        };
+      });
+      tableRosterRef.current = nextRoster;
+      setTableRoster(nextRoster);
+
+      const updatedPlayers = buildPlayersFromRoster(nextRoster, {
+        sen: playersRef.current.sen.tileCount,
+        zeynep: playersRef.current.zeynep.tileCount,
+        baran: playersRef.current.baran.tileCount,
+        karsi: playersRef.current.karsi.tileCount,
+      });
+      playersRef.current = updatedPlayers;
+      setPlayers(updatedPlayers);
+      setVoteEntries(createGameVoteEntries(updatedPlayers));
+    },
+    []
+  );
+
+  const handleNewTableFromWin = useCallback(() => {
+    const winPlayerId: PlayerId = winner?.id ?? 'sen';
+    const seatByPlayerId: Record<PlayerId, WaitingSeatId> = {
+      karsi: 'elif',
+      baran: 'baran',
+      zeynep: 'zeynep',
+      sen: 'sen',
+    };
+    const winSeatId = seatByPlayerId[winPlayerId];
+    const winName = winner?.name ?? playersRef.current[winPlayerId].name;
+    const winAvatar = winner?.avatarUrl ?? playersRef.current[winPlayerId].avatarUrl;
+
+    const currentRoster = tableRosterRef.current;
+    const kickedNames = currentRoster
+      .filter((slot) => slot.id !== winSeatId)
+      .map((slot) => slot.name);
+
+    const kickedSet = new Set(kickedNames);
+    const freshPool = LIKE_RACE_POOL.filter(
+      (entry) => entry.name !== winName && !kickedSet.has(entry.name)
+    );
+    const fallbackPool = LIKE_RACE_POOL.filter((entry) => entry.name !== winName);
+    const newThree: { name: string; avatarUrl: string }[] = [];
+    for (const candidate of [...freshPool, ...fallbackPool]) {
+      if (newThree.length >= 3) break;
+      if (!newThree.some((c) => c.name === candidate.name)) {
+        newThree.push({
+          name: candidate.name,
+          avatarUrl: candidate.avatarUrl ?? '',
+        });
+      }
+    }
+
+    const seatOrder: WaitingSeatId[] = ['elif', 'baran', 'zeynep', 'sen'];
+    let incomingIdx = 0;
+    const nextRoster: WaitingRosterSlot[] = seatOrder.map((seatId) => {
+      if (seatId === winSeatId) {
+        return {
+          id: seatId,
+          name: winName,
+          avatarUrl: winAvatar,
+        };
+      }
+      const nextChallenger = newThree[incomingIdx];
+      incomingIdx += 1;
+      return {
+        id: seatId,
+        name: nextChallenger?.name ?? seatId,
+        avatarUrl: nextChallenger?.avatarUrl ?? '',
+      };
+    });
+
+    tableRosterRef.current = nextRoster;
+    setTableRoster(nextRoster);
+    resetHandState();
+    setKeptWinnerName(winName);
+    setKeptWinnerAvatarUrl(winAvatar);
+    setKeptWinnerSeatId(winSeatId);
+    setKickedLoserNames(kickedNames);
+    setIsLinkCodeInComments(false);
+    // Keep the winner seated at the table (never send winner to Yayın)
+    setActiveTab('bekleme');
+  }, [resetHandState, winner]);
+
+  // Keep winner screen visible for 5 seconds before keeping champion at table for the next 3 challengers
+  useEffect(() => {
+    if (!winner) return;
+    const timer = window.setTimeout(() => {
+      handleNewTableFromWin();
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [winner, handleNewTableFromWin]);
+
+  const handleKickAllToBroadcast = useCallback(() => {
+    tableRosterRef.current = DEFAULT_TABLE_ROSTER;
+    setTableRoster(DEFAULT_TABLE_ROSTER);
+    resetHandState();
+    setKeptWinnerName(null);
+    setKeptWinnerAvatarUrl(null);
+    setKeptWinnerSeatId(null);
+    setKickedLoserNames([]);
+    setIsLinkCodeInComments(false);
+    setActiveTab('yayin');
+  }, [resetHandState]);
+
+  // On draw game (deck exhausted), wait 30 seconds with visible countdown, then kick all 4 players & return to Yayın
+  useEffect(() => {
+    if (!isDrawGame) return;
+    if (drawCountdown <= 0) {
+      handleKickAllToBroadcast();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDrawCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [isDrawGame, drawCountdown, handleKickAllToBroadcast]);
+
+  const handleReturnToBroadcastFromKick = () => {
+    handleKickAllToBroadcast();
+  };
+
+  // Sen's displayed tile count strictly matches the tiles on the rack
+  const myTileCount = rackSlots.reduce((acc, s) => (s ? acc + 1 : acc), 0);
+  const okeySpec = getOkeyFromIndicator(indicatorTile);
+  const canTakeThisTurn =
+    activeTurn === 'sen' &&
+    !eliminatedPlayers.sen &&
+    !gameEnded &&
+    !hasDrawnThisTurn &&
+    myTileCount === 14;
+  const canDeclareIndicator =
+    !gameEnded &&
+    !indicatorDeclaredBy &&
+    !senHasDiscardedOnce &&
+    activeTurn === 'sen' &&
+    rackSlots.some((t) => isSameFaceAsIndicator(t, indicatorTile));
+
+  return (
+    <div className="relative min-h-dvh w-full flex justify-center overflow-x-hidden bg-[#120420]">
+      {/* Real 9:16 purple palace background with chandeliers, sparkles & hearts */}
+      <ChandelierBackdrop />
+
+      <main className="relative z-10 w-full max-w-[440px] min-h-dvh flex flex-col">
+        {/* TOP DARK CRIMSON BAR: Yayın | Link | Bekleme | Oyun (selected tab yellow) */}
+        <TopTabs activeTab={activeTab} onChange={setActiveTab} />
+
+        {/* BIG 2-LINE 3D EMBOSSED GOLD LOGO WITH CROWN — unobstructed by top-right comment box */}
+        <header className="relative z-20 flex flex-col items-center pt-1 pb-0.5 px-3 text-center shrink-0">
+          <Crown
+            className="w-6 h-6 text-amber-300 fill-amber-400 drop-shadow-[0_2px_10px_rgba(250,204,21,0.95)] -mb-1"
+            strokeWidth={2.2}
+          />
+          <h1 className="flex flex-col items-center leading-[0.95]">
+            <span className="gold-title-glow font-display text-[28px] sm:text-[32px] font-extrabold tracking-wide">
+              TikTok
+            </span>
+            <span className="gold-title-glow font-display text-[24px] sm:text-[28px] font-extrabold tracking-wide">
+              Okey Masası
+            </span>
+          </h1>
+        </header>
+
+        {/* LIVE TOP-VOTED PLAYERS & SCROLLING TRANSPARENT COMMENTS AT TOP CORNERS ON OYUN & YAYIN */}
+        {(activeTab === 'oyun' || activeTab === 'yayin') && (
+          <TransparentComments comments={comments} voteEntries={voteEntries} />
+        )}
+
+        {/* TAB 1: YAYIN */}
+        {activeTab === 'yayin' && (
+          <BroadcastScreen
+            keptWinnerName={keptWinnerName}
+            keptWinnerAvatarUrl={keptWinnerAvatarUrl}
+            kickedPlayerNames={kickedLoserNames}
+            onEnterWaiting={() => setActiveTab('bekleme')}
+            onTablePlayersChange={handleBroadcastPlayersChange}
+          />
+        )}
+
+        {/* TAB 2: LINK */}
+        {activeTab === 'link' && (
+          <LinkScreen
+            isCodeSeenInComments={isLinkCodeInComments}
+            onRecordCodeComment={(code) => appendLiveComment('Sen', code, false)}
+            onEnterWaiting={() => {
+              setIsLinkCodeInComments(false);
+              setActiveTab('bekleme');
+            }}
+          />
+        )}
+
+        {/* TAB 3: BEKLEME */}
+        {activeTab === 'bekleme' && (
+          <WaitingRoomTable
+            tableRoster={tableRoster}
+            championSeatId={keptWinnerSeatId}
+            onCountdownFinish={() => {
+              setKeptWinnerSeatId(null);
+              resetHandState();
+              setActiveTab('oyun');
+            }}
+          />
+        )}
+
+        {/* TAB 4: OYUN */}
+        {activeTab === 'oyun' && (
+          <div className="flex-1 flex flex-col justify-between pb-1">
+            <GameTable
+              players={players}
+              activeTurn={activeTurn}
+              indicatorTile={indicatorTile}
+              deckCount={deck.length}
+              myTileCount={myTileCount}
+              turnSecondsLeft={turnSecondsLeft}
+              eliminatedPlayers={eliminatedPlayers}
+              canDraw={canTakeThisTurn && deck.length > 0}
+              onDrawTile={handleDrawTile}
+              discards={discards}
+              canTakeFromZeynep={canTakeThisTurn}
+              onTakeFromZeynep={handleTakeFromZeynep}
+              discardBoxRef={discardBoxRef}
+              rackSlotRefs={rackSlotRefs}
+              onZeynepDragHover={setZeynepDragHoverSlot}
+              isDraggingTile={isDraggingTile}
+              isDragOverDiscard={isDragOverDiscard}
+              canDeclareIndicator={canDeclareIndicator}
+              onDeclareIndicator={() => declareIndicator('sen')}
+            />
+
+            {tableBanner && (
+              <div className="fixed top-[132px] left-1/2 -translate-x-1/2 z-40 pointer-events-none flex items-center justify-center gap-1.5 rounded-full bg-black/88 border border-amber-300/90 px-3.5 py-1.5 shadow-[0_0_20px_rgba(250,204,21,0.55)] animate-soft-pop whitespace-nowrap">
+                <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="text-[12px] font-extrabold text-yellow-200 tracking-wide">
+                  {tableBanner}
+                </span>
+              </div>
+            )}
+
+            {eliminatedPlayers.sen && (
+              <div className="mx-2 mb-1 flex items-center justify-between gap-2 rounded-xl bg-rose-950/88 border border-rose-400/80 px-3 py-1.5 shadow-lg animate-soft-pop">
+                <span className="text-[11px] font-bold text-rose-100">
+                  Oyundan atıldın · Kalan 3 oyuncu devam ediyor
+                </span>
+                <button
+                  type="button"
+                  onClick={handleReturnToBroadcastFromKick}
+                  className="shrink-0 rounded-lg bg-amber-400 text-[#221102] px-2.5 py-1 text-[10.5px] font-extrabold cursor-pointer"
+                >
+                  Yayın'a Dön
+                </button>
+              </div>
+            )}
+
+            <WoodenRack
+              slots={rackSlots}
+              okeySpec={okeySpec}
+              onMoveOrSwap={handleMoveOrSwap}
+              onTestWin={() => declareWinner('sen', false)}
+              onAttemptFinish={handleAttemptFinish}
+              onSubmitComment={handleSubmitComment}
+              discardBoxRef={discardBoxRef}
+              rackSlotRefs={rackSlotRefs}
+              externalHoverSlot={zeynepDragHoverSlot}
+              canDiscard={
+                activeTurn === 'sen' &&
+                !gameEnded &&
+                !eliminatedPlayers.sen &&
+                myTileCount === 15
+              }
+              canFinish={
+                activeTurn === 'sen' && !gameEnded && !eliminatedPlayers.sen
+              }
+              onDiscardTile={handleDiscardTile}
+              onDragStatusChange={handleDragStatusChange}
+            />
+          </div>
+        )}
+      </main>
+
+      {/* Win Modal showing Tebrikler, winner's portrait photo, name & Okey finish badge */}
+      {winner && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-[330px] rounded-2xl bg-gradient-to-b from-[#2f1152] to-[#140724] border-2 border-amber-300 p-6 text-center shadow-[0_0_40px_rgba(250,204,21,0.4)] animate-soft-pop">
+            <Trophy className="w-10 h-10 text-amber-300 mx-auto drop-shadow-[0_0_16px_rgba(250,204,21,0.95)]" />
+            <h2 className="gold-title-glow mt-1 font-display text-[36px] font-extrabold leading-none">
+              Tebrikler
+            </h2>
+            <div className="mt-4 mx-auto w-[92px] h-[92px] rounded-full p-[3px] bg-gradient-to-br from-yellow-200 via-amber-400 to-orange-600 shadow-[0_0_28px_rgba(251,191,36,0.85)]">
+              <div className="relative w-full h-full rounded-full overflow-hidden bg-[#2b1242] border-2 border-white/75 flex items-center justify-center">
+                <span className="font-display text-[32px] font-extrabold text-amber-200 select-none">
+                  {winner.name.charAt(0).toUpperCase()}
+                </span>
+                {winner.avatarUrl && (
+                  <img
+                    src={winner.avatarUrl}
+                    alt={winner.name}
+                    loading="eager"
+                    className="absolute inset-0 w-full h-full object-cover object-center block"
+                  />
+                )}
+              </div>
+            </div>
+            <p className="mt-3 font-display text-[24px] font-extrabold text-white tracking-wide drop-shadow">
+              {winner.name}
+            </p>
+            {finishedWithOkey && (
+              <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#7f0e1c] via-[#b91c1c] to-[#7f0e1c] border border-yellow-200 px-3 py-1 shadow-[0_0_16px_rgba(250,204,21,0.65)]">
+                <Sparkles className="w-3.5 h-3.5 text-yellow-200" />
+                <span className="text-[12px] font-extrabold text-yellow-200 tracking-wide">
+                  Okey atarak bitirdi
+                </span>
+              </div>
+            )}
+            <p className="mt-1.5 text-[13px] font-semibold text-amber-100/95">
+              Yerini korudu · Diğer oyuncular çıkıyor, yeni masa kuruluyor
+            </p>
+            <button
+              type="button"
+              onClick={handleNewTableFromWin}
+              className="mt-5 w-full min-h-[48px] rounded-xl bg-gradient-to-b from-yellow-300 to-amber-500 text-[#1d0f02] border border-yellow-100 font-display font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer shadow-[0_6px_18px_rgba(250,204,21,0.42)] hover:brightness-110 active:scale-[0.98]"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Test: Yeni Masa</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Draw Modal shown across both broadcast & all 4 players' screens when deck runs out */}
+      {isDrawGame && !winner && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/86 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-[340px] rounded-2xl bg-gradient-to-b from-[#2f1152] to-[#140724] border-2 border-amber-300 p-6 text-center shadow-[0_0_44px_rgba(250,204,21,0.4)] animate-soft-pop">
+            <h2 className="gold-title-glow font-display text-[30px] sm:text-[34px] font-extrabold leading-tight">
+              Oyunun kazananı olmadı
+            </h2>
+            <div className="mt-4 mx-auto w-[84px] h-[84px] rounded-full border-[3px] border-amber-300 bg-black/65 flex flex-col items-center justify-center shadow-[0_0_24px_rgba(250,204,21,0.55)]">
+              <span className="gold-title-glow font-display text-[34px] font-extrabold leading-none tabular-nums">
+                {drawCountdown}
+              </span>
+              <span className="text-[10px] font-extrabold text-amber-200 uppercase tracking-wider mt-0.5">
+                saniye
+              </span>
+            </div>
+            <p className="mt-4 text-[13px] font-semibold text-amber-100/95">
+              Süre bitince 4 oyuncu da odadan çıkacak ve beğeni yarışından yeni 4 kişi gelecek
+            </p>
+            <button
+              type="button"
+              onClick={handleKickAllToBroadcast}
+              className="mt-5 w-full min-h-[46px] rounded-xl bg-gradient-to-b from-yellow-300 to-amber-500 text-[#1d0f02] border border-yellow-100 font-display font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer shadow-[0_6px_18px_rgba(250,204,21,0.4)] hover:brightness-110 active:scale-[0.98]"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Yayın'a Dön</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
