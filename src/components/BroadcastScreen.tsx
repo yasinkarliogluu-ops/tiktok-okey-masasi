@@ -461,7 +461,7 @@ export function BroadcastScreen({
           </>
         )}
 
-        {/* After "Test: İlk 4 Seç": 4 player portraits, names & 4-digit codes around the table */}
+        {/* After "{typeof window!=='undefined' && new URLSearchParams(window.location.search).has('test') ? 'Test: İlk 4 Seç' : 'İlk 4 Seç'}": 4 player portraits, names & 4-digit codes around the table */}
         {selectedMode &&
           selectedPlayers.map((player, index) => (
             <button
@@ -585,7 +585,7 @@ export function BroadcastScreen({
             onClick={handleSelectTopFour}
             className="w-full min-h-[46px] rounded-xl bg-gradient-to-b from-yellow-300 via-amber-400 to-amber-500 hover:brightness-110 active:scale-[0.98] text-[#221102] border border-yellow-100 font-display text-[14.5px] font-extrabold tracking-wide shadow-[0_6px_18px_rgba(250,204,21,0.45),0_3px_0_#925e04] cursor-pointer transition-all"
           >
-            Test: İlk 4 Seç
+            {typeof window!=='undefined' && new URLSearchParams(window.location.search).has('test') ? 'Test: İlk 4 Seç' : 'İlk 4 Seç'}
           </button>
         ) : (
           <>
