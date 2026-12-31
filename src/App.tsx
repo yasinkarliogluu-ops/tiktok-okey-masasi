@@ -1288,13 +1288,14 @@ export default function App() {
         </header>
 
         {/* LIVE TOP-VOTED PLAYERS & SCROLLING TRANSPARENT COMMENTS AT TOP CORNERS ON OYUN & YAYIN */}
-        {(activeTab === 'oyun' || activeTab === 'yayin') && (
+        {activeTab === 'oyun' && (
           <TransparentComments comments={comments} voteEntries={voteEntries} />
         )}
 
         {/* TAB 1: YAYIN */}
         {activeTab === 'yayin' && (
           <BroadcastScreen
+            comments={comments}
             keptWinnerName={keptWinnerName}
             keptWinnerAvatarUrl={keptWinnerAvatarUrl}
             kickedPlayerNames={kickedLoserNames}
