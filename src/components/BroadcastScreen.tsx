@@ -11,6 +11,7 @@ import {
 const CODE_COUNTDOWN_SECONDS = 59;
 
 interface BroadcastScreenProps {
+  comments?: { text: string }[];
   keptWinnerName: string | null;
   keptWinnerAvatarUrl?: string | null;
   kickedPlayerNames?: string[];
@@ -92,6 +93,7 @@ function formatLikes(value: number): string {
 }
 
 export function BroadcastScreen({
+  comments = [],
   keptWinnerName,
   keptWinnerAvatarUrl,
   kickedPlayerNames = [],
@@ -104,6 +106,7 @@ export function BroadcastScreen({
     INITIAL_SELECTED_FOUR
   );
   const [countdown, setCountdown] = useState(CODE_COUNTDOWN_SECONDS);
+  const [raceCountdown, setRaceCountdown] = useState(30);
   const [statusNote, setStatusNote] = useState<string | null>(null);
 
   const likeListRef = useRef(likeList);
@@ -311,6 +314,19 @@ export function BroadcastScreen({
     );
   };
 
+  useEffect(() => {
+    if (selectedMode) return;
+    setRaceCountdown(30);
+    const interval = window.setInterval(() => {
+      setRaceCountdown((prev) => {
+        if (prev <= 1) { window.clearInterval(interval); window.setTimeout(() => handleSelectTopFour(), 0); return 0; }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedMode]);
+
   const handleToggleConfirmed = (index: number) => {
     playTileClickSound();
     setSelectedPlayers((prev) =>
@@ -328,7 +344,7 @@ export function BroadcastScreen({
   return (
     <section
       aria-label="Yayın Ekranı"
-      className="flex-1 flex flex-col items-center justify-between px-1.5 pt-1.5 pb-4 select-none animate-soft-pop"
+      className="relative flex-1 flex flex-col items-center justify-between px-1.5 pt-1.5 pb-4 select-none animate-soft-pop"
     >
       {/* Top Banner: "Beğeni at, masaya otur!" */}
       <div className="w-full flex flex-col items-center gap-1 shrink-0">
@@ -353,7 +369,7 @@ export function BroadcastScreen({
 
       {/* SAME FULL-WIDTH RED OVAL TABLE WITH GOLD RIM & PEDESTAL */}
       <div
-        className={`relative w-full pb-10 shrink-0 ${
+        className={`relative w-[calc(100%-140px)] self-start pb-10 shrink-0 ${
           selectedMode ? 'mt-8 mb-2 pt-7' : 'my-2 pt-7'
         }`}
       >
@@ -525,15 +541,15 @@ export function BroadcastScreen({
       </div>
 
       {/* Flowing Like Race Box — Top 4 glow in gold */}
-      <div className="w-full rounded-2xl bg-black/58 backdrop-blur-md border border-amber-400/55 px-3 py-2 shadow-[0_10px_24px_rgba(0,0,0,0.65)] shrink-0">
+      <div className="absolute right-1 top-[44%] -translate-y-1/2 z-30 w-[134px] rounded-2xl bg-black/58 backdrop-blur-md border border-amber-400/55 px-1.5 py-1.5 shadow-[0_10px_24px_rgba(0,0,0,0.65)]">
         <div className="flex items-center justify-between mb-1.5">
           <span className="inline-flex items-center gap-1 font-display text-[11.5px] font-extrabold text-amber-200">
             <Crown className="w-3.5 h-3.5 text-amber-300 fill-amber-400" />
-            <span>Beğeni Yarışı (İlk 4 Oturur)</span>
+            <span>Beğeni Yarışı</span>
           </span>
-          <span className="text-[10px] font-bold text-rose-300">CANLI</span>
+          <span className="text-[10px] font-bold text-rose-300">{selectedMode ? 'CANLI' : raceCountdown + ' sn'}</span>
         </div>
-        <div className="grid grid-cols-2 gap-1">
+        <div className="grid grid-cols-1 gap-1">
           {likeList.slice(0, 6).map((entry, idx) => {
             const isTopFour = idx < 4;
             return (
@@ -569,7 +585,7 @@ export function BroadcastScreen({
                   }`}
                 >
                   <Heart className="w-2.5 h-2.5 fill-current" />
-                  {formatLikes(entry.likes)}
+                  {formatLikes(entry.likes)} · oy {comments.filter((c) => c.text.toLocaleLowerCase('tr-TR').includes(entry.name.split('_')[0].toLocaleLowerCase('tr-TR'))).length}
                 </span>
               </div>
             );
@@ -579,15 +595,7 @@ export function BroadcastScreen({
 
       {/* Bottom Action Buttons */}
       <div className="w-full flex items-center gap-2 pt-2 shrink-0">
-        {!selectedMode ? (
-          <button
-            type="button"
-            onClick={handleSelectTopFour}
-            className="w-full min-h-[46px] rounded-xl bg-gradient-to-b from-yellow-300 via-amber-400 to-amber-500 hover:brightness-110 active:scale-[0.98] text-[#221102] border border-yellow-100 font-display text-[14.5px] font-extrabold tracking-wide shadow-[0_6px_18px_rgba(250,204,21,0.45),0_3px_0_#925e04] cursor-pointer transition-all"
-          >
-            {typeof window!=='undefined' && new URLSearchParams(window.location.search).has('test') ? 'Test: İlk 4 Seç' : 'İlk 4 Seç'}
-          </button>
-        ) : (
+        {!selectedMode ? null : (typeof window!=='undefined' && new URLSearchParams(window.location.search).has('test')) ? (
           <>
             <button
               type="button"
@@ -604,7 +612,7 @@ export function BroadcastScreen({
               Test: Herkes Geldi
             </button>
           </>
-        )}
+        ) : null}
       </div>
     </section>
   );
