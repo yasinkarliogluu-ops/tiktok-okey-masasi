@@ -260,6 +260,14 @@ function formatTurnAnnouncement(rawName: string): string {
 }
 
 export default function App() {
+  useEffect(() => {
+    if (IS_TEST) return;
+    const hide = () => document.querySelectorAll('button').forEach((b) => { if ((b.textContent || '').includes('Test:')) (b as HTMLElement).style.display = 'none'; });
+    hide();
+    const obs = new MutationObserver(hide);
+    obs.observe(document.body, { childList: true, subtree: true });
+    return () => obs.disconnect();
+  }, []);
   const [activeTab, setActiveTab] = useState<TabId>(() => { const e = typeof window!=='undefined' ? new URLSearchParams(window.location.search).get('ekran') : null; return (e==='yayin'||e==='link'||e==='bekleme'||e==='oyun') ? e : 'oyun'; });
   const [initialData] = useState(() => createInitialGameData());
 
@@ -1373,7 +1381,7 @@ export default function App() {
               slots={rackSlots}
               okeySpec={okeySpec}
               onMoveOrSwap={handleMoveOrSwap}
-              onTestWin={() => declareWinner('sen', false)}
+              onTestWin={(IS_TEST ? () => declareWinner('sen', false) : undefined) as any}
               onAttemptFinish={handleAttemptFinish}
               onSubmitComment={handleSubmitComment}
               discardBoxRef={discardBoxRef}
@@ -1442,7 +1450,7 @@ export default function App() {
               className="mt-5 w-full min-h-[48px] rounded-xl bg-gradient-to-b from-yellow-300 to-amber-500 text-[#1d0f02] border border-yellow-100 font-display font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer shadow-[0_6px_18px_rgba(250,204,21,0.42)] hover:brightness-110 active:scale-[0.98]"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Test: Yeni Masa</span>
+              <span>Yeni Masa</span>
             </button>
           </div>
         </div>
