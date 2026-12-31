@@ -42,6 +42,7 @@ import {
 } from './utils/okeyLogic';
 
 const TURN_DURATION_SECONDS = 30;
+const IS_TEST = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('test');
 
 const DEFAULT_TABLE_ROSTER: WaitingRosterSlot[] = [
   { id: 'elif', name: INITIAL_PLAYERS.karsi.name, avatarUrl: INITIAL_PLAYERS.karsi.avatarUrl },
@@ -259,7 +260,7 @@ function formatTurnAnnouncement(rawName: string): string {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabId>('oyun');
+  const [activeTab, setActiveTab] = useState<TabId>(() => { const e = typeof window!=='undefined' ? new URLSearchParams(window.location.search).get('ekran') : null; return (e==='yayin'||e==='link'||e==='bekleme'||e==='oyun') ? e : 'oyun'; });
   const [initialData] = useState(() => createInitialGameData());
 
   const [tableRoster, setTableRoster] =
@@ -1260,7 +1261,7 @@ export default function App() {
 
       <main className="relative z-10 w-full max-w-[440px] min-h-dvh flex flex-col">
         {/* TOP DARK CRIMSON BAR: Yayın | Link | Bekleme | Oyun (selected tab yellow) */}
-        <TopTabs activeTab={activeTab} onChange={setActiveTab} />
+        {IS_TEST && <TopTabs activeTab={activeTab} onChange={setActiveTab} />}
 
         {/* BIG 2-LINE 3D EMBOSSED GOLD LOGO WITH CROWN — unobstructed by top-right comment box */}
         <header className="relative z-20 flex flex-col items-center pt-1 pb-0.5 px-3 text-center shrink-0">
