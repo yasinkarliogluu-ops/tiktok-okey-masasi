@@ -189,7 +189,7 @@ export function BroadcastScreen({
         id: `${replacement.id}-${Date.now()}-${seatIdx}`,
         name: replacement.name,
         code: newCode,
-        avatarUrl: replacement.avatarUrl || fallbackAvatar(replacement.name),
+        avatarUrl: replacement.avatarUrl,
         confirmed: false,
       };
     });
@@ -277,26 +277,19 @@ export function BroadcastScreen({
           id: challenger ? `${challenger.id}-${Date.now()}-${idx}` : seat.id,
           name: challenger?.name || seat.name,
           code,
-          avatarUrl: challenger?.avatarUrl || (challenger ? fallbackAvatar(challenger.name) : seat.avatarUrl),
+          avatarUrl: challenger?.avatarUrl,
           confirmed: false,
           isChampion: false,
         };
       });
     } else {
-      const topFour = likeListRef.current.slice(0, 4);
-      topFour.forEach((e) => triedIdsRef.current.add(e.id));
-      initial = INITIAL_SELECTED_FOUR.map((seat, idx) => {
-        const person = topFour[idx];
-        return {
-          ...seat,
-          id: person ? `${person.id}-${Date.now()}-${idx}` : seat.id,
-          name: person?.name || seat.name,
-          code: generateUniqueCode(usedCodesRef.current),
-          avatarUrl: person?.avatarUrl || (person ? fallbackAvatar(person.name) : seat.avatarUrl),
-          confirmed: false,
-          isChampion: false,
-        };
-      });
+      usedCodesRef.current = new Set(INITIAL_SELECTED_FOUR.map((p) => p.code));
+      triedIdsRef.current = new Set(INITIAL_SELECTED_FOUR.map((p) => p.id));
+      initial = INITIAL_SELECTED_FOUR.map((p) => ({
+        ...p,
+        confirmed: false,
+        isChampion: false,
+      }));
     }
 
     setSelectedPlayers(initial);
@@ -505,6 +498,18 @@ export function BroadcastScreen({
         )}
 
         {/* After "{typeof window!=='undefined' && new URLSearchParams(window.location.search).has('test') ? 'Test: İlk 4 Seç' : 'İlk 4 Seç'}": 4 player portraits, names & 4-digit codes around the table */}
+        {!selectedMode && !keptWinnerName &&
+          INITIAL_SELECTED_FOUR.map((player) => (
+            <div key={player.id} className={`absolute ${player.positionClass} z-40 flex flex-col items-center`}>
+              <div className={`w-[50px] h-[50px] rounded-full p-[2.5px] bg-gradient-to-br ${player.ringClass} shadow-[0_0_18px_rgba(250,204,21,0.55)]`}>
+                <div className="w-full h-full rounded-full overflow-hidden bg-zinc-900 border border-white/60">
+                  <img src={player.avatarUrl || fallbackAvatar(player.name)} alt={player.name} loading="eager" className="w-full h-full object-cover object-center block" />
+                </div>
+              </div>
+              <span className="mt-0.5 px-2 py-[1px] rounded-full bg-black/70 border border-amber-300/60 text-[10px] font-extrabold text-amber-100 whitespace-nowrap">{player.name}</span>
+            </div>
+          ))}
+
         {selectedMode &&
           selectedPlayers.map((player, index) => (
             <button
