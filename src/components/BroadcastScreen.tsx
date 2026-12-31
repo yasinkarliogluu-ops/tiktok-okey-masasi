@@ -35,6 +35,7 @@ interface SelectedCodePlayer {
 }
 
 const BASE_LIKE_RACE: LikeRaceEntry[] = LIKE_RACE_POOL;
+const fallbackAvatar = (name: string) => `https://i.pravatar.cc/80?u=${encodeURIComponent(name)}`;
 
 const INITIAL_SELECTED_FOUR: SelectedCodePlayer[] = [
   {
@@ -188,7 +189,7 @@ export function BroadcastScreen({
         id: `${replacement.id}-${Date.now()}-${seatIdx}`,
         name: replacement.name,
         code: newCode,
-        avatarUrl: replacement.avatarUrl,
+        avatarUrl: replacement.avatarUrl || fallbackAvatar(replacement.name),
         confirmed: false,
       };
     });
@@ -276,19 +277,26 @@ export function BroadcastScreen({
           id: challenger ? `${challenger.id}-${Date.now()}-${idx}` : seat.id,
           name: challenger?.name || seat.name,
           code,
-          avatarUrl: challenger?.avatarUrl,
+          avatarUrl: challenger?.avatarUrl || (challenger ? fallbackAvatar(challenger.name) : seat.avatarUrl),
           confirmed: false,
           isChampion: false,
         };
       });
     } else {
-      usedCodesRef.current = new Set(INITIAL_SELECTED_FOUR.map((p) => p.code));
-      triedIdsRef.current = new Set(INITIAL_SELECTED_FOUR.map((p) => p.id));
-      initial = INITIAL_SELECTED_FOUR.map((p) => ({
-        ...p,
-        confirmed: false,
-        isChampion: false,
-      }));
+      const topFour = likeListRef.current.slice(0, 4);
+      topFour.forEach((e) => triedIdsRef.current.add(e.id));
+      initial = INITIAL_SELECTED_FOUR.map((seat, idx) => {
+        const person = topFour[idx];
+        return {
+          ...seat,
+          id: person ? `${person.id}-${Date.now()}-${idx}` : seat.id,
+          name: person?.name || seat.name,
+          code: generateUniqueCode(usedCodesRef.current),
+          avatarUrl: person?.avatarUrl || (person ? fallbackAvatar(person.name) : seat.avatarUrl),
+          confirmed: false,
+          isChampion: false,
+        };
+      });
     }
 
     setSelectedPlayers(initial);
@@ -357,7 +365,7 @@ export function BroadcastScreen({
         {[...likeList].map((e) => ({ name: e.name, avatarUrl: e.avatarUrl, votes: comments.filter((c) => c.text.toLocaleLowerCase('tr-TR').includes(e.name.split('_')[0].toLocaleLowerCase('tr-TR'))).length })).sort((a, b) => b.votes - a.votes).slice(0, 4).map((e, i) => (
           <div key={e.name} className="flex items-center gap-1 py-[2px] text-[10px] font-bold text-white/90">
             <span className="w-3.5 h-3.5 rounded-full bg-amber-300 text-[#261202] text-[8px] font-extrabold flex items-center justify-center shrink-0">{i + 1}</span>
-            {e.avatarUrl ? <img src={e.avatarUrl} alt={e.name} className="w-4 h-4 rounded-full object-cover shrink-0" /> : null}
+            {<img src={e.avatarUrl || fallbackAvatar(e.name)} alt={e.name} className="w-4 h-4 rounded-full object-cover shrink-0" />}
             <span className="flex-1 whitespace-nowrap overflow-hidden">{e.name}</span>
             <span className="text-yellow-200 tabular-nums">{e.votes}</span>
           </div>
@@ -372,7 +380,7 @@ export function BroadcastScreen({
           <span className="font-display text-[13px] font-extrabold text-amber-200 tracking-wide">
             Beğeni at, masaya otur!
           </span>
-          <Crown className="w-3.5 h-3.5 text-amber-300 fill-amber-400" />
+          <Crown className="w-2.5 h-2.5 text-amber-300 fill-amber-400" />
         </div>
 
         {/* When Top 4 selected, show prominent continuous 59s countdown */}
@@ -560,21 +568,21 @@ export function BroadcastScreen({
       </div>
 
       {/* Flowing Like Race Box — Top 4 glow in gold */}
-      <div className="absolute right-1 bottom-2 z-30 w-[152px] rounded-2xl bg-black/45 backdrop-blur-md border border-amber-400/55 px-1.5 py-1.5 shadow-[0_10px_24px_rgba(0,0,0,0.65)]">
+      <div className="absolute right-1 bottom-1 z-30 w-[116px] rounded-xl bg-black/45 backdrop-blur-md border border-amber-400/55 px-1 py-1 shadow-[0_10px_24px_rgba(0,0,0,0.65)]">
         <div className="flex items-center justify-between mb-1.5">
-          <span className="inline-flex items-center gap-1 font-display text-[11.5px] font-extrabold text-amber-200">
-            <Crown className="w-3.5 h-3.5 text-amber-300 fill-amber-400" />
+          <span className="inline-flex items-center gap-1 font-display text-[9px] font-extrabold text-amber-200">
+            <Crown className="w-2.5 h-2.5 text-amber-300 fill-amber-400" />
             <span>Beğeni Yarışı</span>
           </span>
-          <span className="text-[10px] font-bold text-rose-300">{selectedMode ? 'CANLI' : raceCountdown + ' sn'}</span>
+          <span className="text-[8px] font-bold text-rose-300">{selectedMode ? 'CANLI' : raceCountdown + ' sn'}</span>
         </div>
-        <div className="grid grid-cols-1 gap-1">
+        <div className="grid grid-cols-1 gap-0.5">
           {likeList.slice(0, 6).map((entry, idx) => {
             const isTopFour = idx < 4;
             return (
               <div
                 key={entry.id}
-                className={`flex flex-col items-start gap-0 rounded-lg px-2 py-1 text-[10.5px] transition-all ${
+                className={`flex items-center justify-between gap-0.5 rounded-md px-1 py-0.5 text-[8.5px] transition-all ${
                   isTopFour
                     ? 'bg-gradient-to-r from-amber-500/28 via-yellow-400/22 to-amber-500/18 border border-amber-300/80 shadow-[0_0_12px_rgba(251,191,36,0.28)]'
                     : 'bg-white/6 border border-white/12'
@@ -582,7 +590,7 @@ export function BroadcastScreen({
               >
                 <div className="flex items-center gap-1 min-w-0">
                   <span
-                    className={`w-4 h-4 rounded-full text-[9px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${
+                    className={`w-3 h-3 rounded-full text-[7px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${
                       isTopFour
                         ? 'bg-amber-300 text-[#261202]'
                         : 'bg-white/18 text-white/85'
@@ -590,7 +598,7 @@ export function BroadcastScreen({
                   >
                     {idx + 1}
                   </span>
-                  {entry.avatarUrl ? <img src={entry.avatarUrl} alt={entry.name} className="w-5 h-5 rounded-full object-cover border border-amber-200/80 shrink-0" /> : <span className="w-5 h-5 rounded-full bg-amber-400/30 border border-amber-200/60 text-[9px] font-extrabold text-amber-100 flex items-center justify-center shrink-0">{entry.name.charAt(0).toUpperCase()}</span>}
+                  {<img src={entry.avatarUrl || fallbackAvatar(entry.name)} alt={entry.name} className="w-4 h-4 rounded-full object-cover border border-amber-200/80 shrink-0" />}
                   <span
                     className={`font-bold whitespace-nowrap ${
                       isTopFour ? 'text-amber-100' : 'text-white/85'
@@ -604,8 +612,8 @@ export function BroadcastScreen({
                     isTopFour ? 'text-yellow-200' : 'text-rose-200/80'
                   }`}
                 >
-                  <Heart className="w-2.5 h-2.5 fill-current" />
-                  {formatLikes(entry.likes)} · oy {comments.filter((c) => c.text.toLocaleLowerCase('tr-TR').includes(entry.name.split('_')[0].toLocaleLowerCase('tr-TR'))).length}
+                  <Heart className="w-2 h-2 fill-current" />
+                  {formatLikes(entry.likes)}
                 </span>
               </div>
             );
