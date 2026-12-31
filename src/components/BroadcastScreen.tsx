@@ -11,6 +11,7 @@ import {
 const CODE_COUNTDOWN_SECONDS = 59;
 
 interface BroadcastScreenProps {
+  comments?: { text: string }[];
   keptWinnerName: string | null;
   keptWinnerAvatarUrl?: string | null;
   kickedPlayerNames?: string[];
@@ -92,6 +93,7 @@ function formatLikes(value: number): string {
 }
 
 export function BroadcastScreen({
+  comments = [],
   keptWinnerName,
   keptWinnerAvatarUrl,
   kickedPlayerNames = [],
@@ -104,6 +106,7 @@ export function BroadcastScreen({
     INITIAL_SELECTED_FOUR
   );
   const [countdown, setCountdown] = useState(CODE_COUNTDOWN_SECONDS);
+  const [raceCountdown, setRaceCountdown] = useState(59);
   const [statusNote, setStatusNote] = useState<string | null>(null);
 
   const likeListRef = useRef(likeList);
@@ -311,12 +314,24 @@ export function BroadcastScreen({
     );
   };
 
-  // Unlock phone audio on first tap so the woman voice can speak
   useEffect(() => {
     const unlock = () => { try { window.speechSynthesis?.resume(); } catch {} };
     window.addEventListener('pointerdown', unlock);
     return () => window.removeEventListener('pointerdown', unlock);
   }, []);
+
+  useEffect(() => {
+    if (selectedMode) return;
+    setRaceCountdown(59);
+    const interval = window.setInterval(() => {
+      setRaceCountdown((prev) => {
+        if (prev <= 1) { window.clearInterval(interval); window.setTimeout(() => handleSelectTopFour(), 0); return 0; }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedMode]);
 
   const handleToggleConfirmed = (index: number) => {
     playTileClickSound();
@@ -335,8 +350,21 @@ export function BroadcastScreen({
   return (
     <section
       aria-label="Yayın Ekranı"
-      className="flex-1 flex flex-col items-center justify-between px-1.5 pt-1.5 pb-4 select-none animate-soft-pop"
+      className="relative flex-1 flex flex-col items-center justify-between px-1.5 pt-1.5 pb-4 select-none animate-soft-pop"
     >
+      <div className="absolute left-1 top-16 z-30 w-[128px] rounded-2xl bg-black/35 backdrop-blur-sm border border-white/15 px-2 py-1.5">
+        <div className="font-display text-[10px] font-extrabold tracking-wide text-amber-200 mb-1">EN ÇOK OY</div>
+        {[...likeList].map((e) => ({ name: e.name, avatarUrl: e.avatarUrl, votes: comments.filter((c) => c.text.toLocaleLowerCase('tr-TR').includes(e.name.split('_')[0].toLocaleLowerCase('tr-TR'))).length })).sort((a, b) => b.votes - a.votes).slice(0, 4).map((e, i) => (
+          <div key={e.name} className="flex items-center gap-1 py-[2px] text-[10px] font-bold text-white/90">
+            <span className="w-3.5 h-3.5 rounded-full bg-amber-300 text-[#261202] text-[8px] font-extrabold flex items-center justify-center shrink-0">{i + 1}</span>
+            {e.avatarUrl ? <img src={e.avatarUrl} alt={e.name} className="w-4 h-4 rounded-full object-cover shrink-0" /> : null}
+            <span className="flex-1 whitespace-nowrap overflow-hidden">{e.name}</span>
+            <span className="text-yellow-200 tabular-nums">{e.votes}</span>
+          </div>
+        ))}
+        <div className="mt-1 text-[8.5px] font-bold text-white/60">Oy için yoruma ismi yaz</div>
+      </div>
+
       {/* Top Banner: "Beğeni at, masaya otur!" */}
       <div className="w-full flex flex-col items-center gap-1 shrink-0">
         <div className="inline-flex items-center gap-1.5 rounded-full bg-black/62 backdrop-blur-sm border border-amber-300/75 px-3.5 py-1 shadow-[0_4px_14px_rgba(0,0,0,0.65)]">
@@ -361,7 +389,7 @@ export function BroadcastScreen({
       {/* SAME FULL-WIDTH RED OVAL TABLE WITH GOLD RIM & PEDESTAL */}
       <div
         className={`relative w-full pb-10 shrink-0 ${
-          selectedMode ? 'mt-8 mb-2 pt-7' : 'my-2 pt-7'
+          'my-auto pt-7'
         }`}
       >
         {/* Pedestal floor reflection */}
@@ -532,21 +560,21 @@ export function BroadcastScreen({
       </div>
 
       {/* Flowing Like Race Box — Top 4 glow in gold */}
-      <div className="w-full rounded-2xl bg-black/58 backdrop-blur-md border border-amber-400/55 px-3 py-2 shadow-[0_10px_24px_rgba(0,0,0,0.65)] shrink-0">
+      <div className="absolute right-1 bottom-2 z-30 w-[152px] rounded-2xl bg-black/45 backdrop-blur-md border border-amber-400/55 px-1.5 py-1.5 shadow-[0_10px_24px_rgba(0,0,0,0.65)]">
         <div className="flex items-center justify-between mb-1.5">
           <span className="inline-flex items-center gap-1 font-display text-[11.5px] font-extrabold text-amber-200">
             <Crown className="w-3.5 h-3.5 text-amber-300 fill-amber-400" />
-            <span>Beğeni Yarışı (İlk 4 Oturur)</span>
+            <span>Beğeni Yarışı</span>
           </span>
-          <span className="text-[10px] font-bold text-rose-300">CANLI</span>
+          <span className="text-[10px] font-bold text-rose-300">{selectedMode ? 'CANLI' : raceCountdown + ' sn'}</span>
         </div>
-        <div className="grid grid-cols-2 gap-1">
+        <div className="grid grid-cols-1 gap-1">
           {likeList.slice(0, 6).map((entry, idx) => {
             const isTopFour = idx < 4;
             return (
               <div
                 key={entry.id}
-                className={`flex items-center justify-between gap-1 rounded-lg px-2 py-1 text-[10.5px] transition-all ${
+                className={`flex flex-col items-start gap-0 rounded-lg px-2 py-1 text-[10.5px] transition-all ${
                   isTopFour
                     ? 'bg-gradient-to-r from-amber-500/28 via-yellow-400/22 to-amber-500/18 border border-amber-300/80 shadow-[0_0_12px_rgba(251,191,36,0.28)]'
                     : 'bg-white/6 border border-white/12'
@@ -562,8 +590,9 @@ export function BroadcastScreen({
                   >
                     {idx + 1}
                   </span>
+                  {entry.avatarUrl ? <img src={entry.avatarUrl} alt={entry.name} className="w-5 h-5 rounded-full object-cover border border-amber-200/80 shrink-0" /> : <span className="w-5 h-5 rounded-full bg-amber-400/30 border border-amber-200/60 text-[9px] font-extrabold text-amber-100 flex items-center justify-center shrink-0">{entry.name.charAt(0).toUpperCase()}</span>}
                   <span
-                    className={`truncate font-bold ${
+                    className={`font-bold whitespace-nowrap ${
                       isTopFour ? 'text-amber-100' : 'text-white/85'
                     }`}
                   >
@@ -576,7 +605,7 @@ export function BroadcastScreen({
                   }`}
                 >
                   <Heart className="w-2.5 h-2.5 fill-current" />
-                  {formatLikes(entry.likes)}
+                  {formatLikes(entry.likes)} · oy {comments.filter((c) => c.text.toLocaleLowerCase('tr-TR').includes(entry.name.split('_')[0].toLocaleLowerCase('tr-TR'))).length}
                 </span>
               </div>
             );
@@ -584,7 +613,7 @@ export function BroadcastScreen({
         </div>
       </div>
 
-      {/* Bottom Action Buttons */}
+      {(typeof window!=='undefined' && new URLSearchParams(window.location.search).has('test')) && (
       <div className="w-full flex items-center gap-2 pt-2 shrink-0">
         {!selectedMode ? (
           <button
@@ -613,6 +642,7 @@ export function BroadcastScreen({
           </>
         )}
       </div>
+      )}
     </section>
   );
 }
