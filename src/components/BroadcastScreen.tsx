@@ -35,25 +35,6 @@ interface SelectedCodePlayer {
 }
 
 const BASE_LIKE_RACE: LikeRaceEntry[] = LIKE_RACE_POOL;
-
-const speakWoman = (text: string) => {
-  try {
-    const synth = window.speechSynthesis;
-    if (!synth) return;
-    synth.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'tr-TR';
-    u.rate = 1.0;
-    u.pitch = 1.18;
-    const voices = synth.getVoices();
-    const tr = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('tr'));
-    const female = tr.find((v) => /female|woman|kadın|zira|filiz|emel|sevim|yelda/i.test(v.name)) || tr[0];
-    if (female) u.voice = female;
-    synth.resume();
-    synth.speak(u);
-  } catch {}
-};
-
 const fallbackAvatar = (name: string) => `https://i.pravatar.cc/80?u=${encodeURIComponent(name)}`;
 
 const INITIAL_SELECTED_FOUR: SelectedCodePlayer[] = [
@@ -323,11 +304,19 @@ export function BroadcastScreen({
     setSelectedMode(true);
     setCountdown(CODE_COUNTDOWN_SECONDS);
     setStatusNote(null);
-    speakWoman(keptWinnerName ? 'Yeni üç oyuncu seçildi. Kodunuzu kopyalayın, yoruma yapıştırın. Elli dokuz saniyeniz var.' : 'İlk dört seçildi. Kodunuzu kopyalayın, yoruma yapıştırın. Elli dokuz saniyeniz var.');
+    speakTurkish(
+      keptWinnerName
+        ? 'Yeni 3 oyuncu seçildi, kodlar ekranda, kazanan koltuğunu korudu.'
+        : 'Kodlar ekranda, link profilde, 59 saniyeniz var, kodunuzu yoruma yazın.',
+      {
+        rate: 1.0,
+        pitch: 1.18,
+      }
+    );
   };
 
   useEffect(() => {
-    const unlock = () => { try { window.speechSynthesis?.resume(); } catch {} };
+    const unlock = () => { speakWoman('TikTok Okey Masasına hoş geldiniz.'); window.removeEventListener('pointerdown', unlock); };
     window.addEventListener('pointerdown', unlock);
     return () => window.removeEventListener('pointerdown', unlock);
   }, []);
@@ -509,6 +498,18 @@ export function BroadcastScreen({
         )}
 
         {/* After "{typeof window!=='undefined' && new URLSearchParams(window.location.search).has('test') ? 'Test: İlk 4 Seç' : 'İlk 4 Seç'}": 4 player portraits, names & 4-digit codes around the table */}
+        {!selectedMode && !keptWinnerName &&
+          INITIAL_SELECTED_FOUR.map((player) => (
+            <div key={player.id} className={`absolute ${player.positionClass} z-40 flex flex-col items-center`}>
+              <div className={`w-[50px] h-[50px] rounded-full p-[2.5px] bg-gradient-to-br ${player.ringClass} shadow-[0_0_18px_rgba(250,204,21,0.55)]`}>
+                <div className="w-full h-full rounded-full overflow-hidden bg-zinc-900 border border-white/60">
+                  <img src={player.avatarUrl || fallbackAvatar(player.name)} alt={player.name} loading="eager" className="w-full h-full object-cover object-center block" />
+                </div>
+              </div>
+              <span className="mt-0.5 px-2 py-[1px] rounded-full bg-black/70 border border-amber-300/60 text-[10px] font-extrabold text-amber-100 whitespace-nowrap">{player.name}</span>
+            </div>
+          ))}
+
         {selectedMode &&
           selectedPlayers.map((player, index) => (
             <button
@@ -572,13 +573,13 @@ export function BroadcastScreen({
       </div>
 
       {/* Flowing Like Race Box — Top 4 glow in gold */}
-      <div className="absolute right-1 top-[118px] z-30 w-[116px] rounded-xl bg-black/45 backdrop-blur-md border border-amber-400/55 px-1 py-1 shadow-[0_10px_24px_rgba(0,0,0,0.65)]">
+      <div className="absolute right-1 top-16 z-30 w-[116px] rounded-xl bg-black/45 backdrop-blur-md border border-amber-400/55 px-1 py-1 shadow-[0_10px_24px_rgba(0,0,0,0.65)]">
         <div className="flex items-center justify-between mb-1.5">
           <span className="inline-flex items-center gap-1 font-display text-[9px] font-extrabold text-amber-200">
             <Crown className="w-2.5 h-2.5 text-amber-300 fill-amber-400" />
             <span>Beğeni Yarışı</span>
           </span>
-          <span className="text-[8px] font-bold text-rose-300">{'CANLI'}</span>
+          <span className="text-[8px] font-bold text-rose-300">{selectedMode ? 'CANLI' : raceCountdown + ' sn'}</span>
         </div>
         <div className="grid grid-cols-1 gap-0.5">
           {likeList.slice(0, 6).map((entry, idx) => {
