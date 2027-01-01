@@ -11,6 +11,7 @@ import {
 
 
 
+
 const voiceQueue: string[] = [];
 let voicePlaying = false;
 const playNextVoice = () => {
@@ -19,30 +20,29 @@ const playNextVoice = () => {
   if (!text) return;
   voicePlaying = true;
   let finished = false;
-  const done = () => { if (finished) return; finished = true; voicePlaying = false; playNextVoice(); };
+  let retryTimer = 0;
+  const done = () => { if (finished) return; finished = true; window.clearTimeout(retryTimer); voicePlaying = false; playNextVoice(); };
   const url = 'https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=tr&client=tw-ob&q=' + encodeURIComponent(text);
   const audio = new Audio(url);
   audio.onended = done;
   const tryPlay = () => {
+    if (finished) return;
     audio.play().then(() => {}).catch(() => {
-      const unlock = () => { window.removeEventListener('pointerdown', unlock); tryPlay(); };
-      window.addEventListener('pointerdown', unlock);
-      window.setTimeout(tryPlay, 3000);
+      window.clearTimeout(retryTimer);
+      retryTimer = window.setTimeout(tryPlay, 2000);
     });
   };
+  const unlock = () => { if (!finished && audio.paused) tryPlay(); };
+  window.addEventListener('pointerdown', unlock);
   audio.onerror = () => {
-    const speak = () => {
-      try {
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18;
-        let started = false;
-        u.onstart = () => { started = true; };
-        u.onend = done; u.onerror = () => { if (!started) window.setTimeout(speak, 2000); };
-        window.speechSynthesis.resume(); window.speechSynthesis.speak(u);
-        window.setTimeout(() => { if (!started && !finished) { try { window.speechSynthesis.cancel(); } catch {} speak(); } }, 3000);
-      } catch { window.setTimeout(speak, 2000); }
-    };
-    speak();
+    window.removeEventListener('pointerdown', unlock);
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18;
+      u.onend = done; u.onerror = done;
+      window.speechSynthesis.resume(); window.speechSynthesis.speak(u);
+      retryTimer = window.setTimeout(done, 20000);
+    } catch { done(); }
   };
   tryPlay();
 };
