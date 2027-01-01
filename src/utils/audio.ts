@@ -1,14 +1,12 @@
 let audioCtx: AudioContext | null = null;
 let voiceEnabled = true;
+let isAudioUnlocked = false;
+let unlockListenersBound = false;
 
 export function setVoiceEnabled(enabled: boolean) {
   voiceEnabled = enabled;
-  if (!enabled && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // ignore
-    }
+  if (!enabled) {
+    clearSpeechQueue(true);
   }
 }
 
@@ -27,10 +25,8 @@ function getAudioContext(): AudioContext | null {
       if (!AudioContextClass) return null;
       audioCtx = new AudioContextClass();
     }
-    if (audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {
-        // autoplay blocked until gesture
-      });
+    if (isAudioUnlocked && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
     }
     return audioCtx;
   } catch {
@@ -38,7 +34,7 @@ function getAudioContext(): AudioContext | null {
   }
 }
 
-// Prefer the phone/browser's own Turkish female voice (never calls any external API)
+// Select device's native Turkish female voice (never calls any external API)
 function pickTurkishFemaleVoice(): SpeechSynthesisVoice | null {
   if (typeof window === 'undefined' || !window.speechSynthesis) {
     return null;
@@ -73,15 +69,18 @@ function pickTurkishFemaleVoice(): SpeechSynthesisVoice | null {
       'tr-tr-x-tmc',
       'tr-tr-x-tma',
       'tr-tr-x-tmb',
+      'siri',
     ];
 
     const maleHints = ['tolga', 'cem', 'ahmet', 'mehmet', 'male', 'erkek', 'man'];
 
+    // Explicit female voice name/hint
     const explicitFemale = trVoices.find((v) =>
       femaleHints.some((hint) => v.name.toLowerCase().includes(hint))
     );
     if (explicitFemale) return explicitFemale;
 
+    // Voice that is not explicitly marked male
     const nonMale = trVoices.find(
       (v) => !maleHints.some((hint) => v.name.toLowerCase().includes(hint))
     );
@@ -91,83 +90,173 @@ function pickTurkishFemaleVoice(): SpeechSynthesisVoice | null {
   }
 }
 
-export const LINK_WELCOME_VOICE =
-  "TikTok Okey Masasına hoş geldin. Kodun ekranda. Kodu kopyala, TikTok'a dön, yorumlara yapıştır ve gönder. 1 dakikan var.";
-
-let lastLinkWelcomeAt = 0;
-let firstTouchBound = false;
-
-interface CommentSpeechItem {
+interface SpeechQueueItem {
   id: number;
   text: string;
   rate: number;
   pitch: number;
+  type: 'system' | 'comment';
+  createdAt: number;
+  persistUntilUnlock?: boolean;
+  resolvers: (() => void)[];
 }
 
-let speechIdSeq = 0;
-let isSpeakingAnnouncement = false;
-let isSpeakingComment = false;
+let speechSeq = 0;
+const speechQueue: SpeechQueueItem[] = [];
+let isProcessing = false;
 let currentUtterance: SpeechSynthesisUtterance | null = null;
-let queuedComments: CommentSpeechItem[] = [];
-let speechSafetyTimer: number | null = null;
-let commentDelayTimer: number | null = null;
+let safetyTimer: number | null = null;
+let pendingNextTimer: number | null = null;
+const idleWaiters: (() => void)[] = [];
 
 function clearSafetyTimer() {
-  if (speechSafetyTimer !== null) {
-    window.clearTimeout(speechSafetyTimer);
-    speechSafetyTimer = null;
+  if (safetyTimer !== null) {
+    window.clearTimeout(safetyTimer);
+    safetyTimer = null;
   }
 }
 
-function clearCommentDelayTimer() {
-  if (commentDelayTimer !== null) {
-    window.clearTimeout(commentDelayTimer);
-    commentDelayTimer = null;
+function clearPendingNextTimer() {
+  if (pendingNextTimer !== null) {
+    window.clearTimeout(pendingNextTimer);
+    pendingNextTimer = null;
   }
 }
 
-function playNextQueuedComment() {
-  if (!voiceEnabled || isSpeakingAnnouncement) return;
-  if (queuedComments.length === 0) return;
-
-  const next = queuedComments.shift();
-  if (!next) return;
-
-  speakDirect(next.text, next.rate, next.pitch, false);
+function resolveItem(item: SpeechQueueItem | undefined) {
+  if (!item) return;
+  const fns = item.resolvers.splice(0, item.resolvers.length);
+  fns.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // ignore
+    }
+  });
 }
 
-function speakDirect(
-  text: string,
-  rate: number,
-  pitch: number,
-  isAnnouncement: boolean
-) {
+function notifyIdleIfEmpty() {
+  if (!isProcessing && speechQueue.length === 0 && idleWaiters.length > 0) {
+    const waiters = idleWaiters.splice(0, idleWaiters.length);
+    waiters.forEach((fn) => {
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    });
+  }
+}
+
+export function isAudioReady(): boolean {
+  return isAudioUnlocked;
+}
+
+export function isSpeechBusy(): boolean {
+  return isProcessing || speechQueue.length > 0;
+}
+
+export function waitForSpeechIdle(): Promise<void> {
+  if (!isProcessing && speechQueue.length === 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    idleWaiters.push(resolve);
+  });
+}
+
+export function clearSpeechQueue(interruptCurrent = true) {
+  clearSafetyTimer();
+  clearPendingNextTimer();
+
+  if (interruptCurrent) {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+    currentUtterance = null;
+    isProcessing = false;
+    while (speechQueue.length > 0) {
+      resolveItem(speechQueue.shift());
+    }
+    notifyIdleIfEmpty();
+  } else {
+    const startIdx = isProcessing ? 1 : 0;
+    const dropped = speechQueue.splice(startIdx);
+    dropped.forEach(resolveItem);
+    if (!isProcessing) {
+      notifyIdleIfEmpty();
+    }
+  }
+}
+
+/**
+ * Single authoritative FIFO queue processor.
+ * Never interrupts an ongoing sentence; strictly speaks queued items one after another.
+ */
+function processSpeechQueue() {
+  if (!voiceEnabled || speechQueue.length === 0) {
+    isProcessing = false;
+    notifyIdleIfEmpty();
+    return;
+  }
+
+  // If browser has not yet received a user gesture, wait until unlocked
+  if (!isAudioUnlocked) {
+    return;
+  }
+
+  if (isProcessing) {
+    return;
+  }
+
   if (
-    !voiceEnabled ||
     typeof window === 'undefined' ||
     !window.speechSynthesis ||
     typeof SpeechSynthesisUtterance === 'undefined'
   ) {
+    while (speechQueue.length > 0) {
+      resolveItem(speechQueue.shift());
+    }
+    notifyIdleIfEmpty();
     return;
   }
 
+  // Drop stale queued items older than 8s so old announcements never lag behind
+  const now = Date.now();
+  while (
+    speechQueue.length > 1 &&
+    !speechQueue[0].persistUntilUnlock &&
+    now - speechQueue[0].createdAt > 8000
+  ) {
+    resolveItem(speechQueue.shift());
+  }
+
+  const item = speechQueue[0];
+  if (!item) {
+    notifyIdleIfEmpty();
+    return;
+  }
+
+  isProcessing = true;
+
   try {
     const synth = window.speechSynthesis;
-    synth.resume();
-
-    if (isAnnouncement) {
-      isSpeakingAnnouncement = true;
-      isSpeakingComment = false;
-    } else {
-      isSpeakingComment = true;
+    try {
+      synth.resume();
+    } catch {
+      // ignore
     }
 
-    const utterance = new SpeechSynthesisUtterance(text);
+    const utterance = new SpeechSynthesisUtterance(item.text);
     currentUtterance = utterance;
     utterance.lang = 'tr-TR';
     utterance.volume = 1;
-    utterance.rate = rate;
-    utterance.pitch = pitch;
+    utterance.rate = item.rate;
+    utterance.pitch = item.pitch;
 
     const voice = pickTurkishFemaleVoice();
     if (voice) {
@@ -175,56 +264,180 @@ function speakDirect(
       utterance.lang = voice.lang || 'tr-TR';
     }
 
+    let finished = false;
     const handleDone = () => {
+      if (finished) return;
+      finished = true;
       clearSafetyTimer();
       if (currentUtterance === utterance) {
         currentUtterance = null;
       }
-      if (isAnnouncement) {
-        isSpeakingAnnouncement = false;
-        // Announcement finished! Wait a small natural pause (280ms) and play queued comments
-        clearCommentDelayTimer();
-        commentDelayTimer = window.setTimeout(() => {
-          commentDelayTimer = null;
-          if (!isSpeakingAnnouncement) {
-            playNextQueuedComment();
-          }
-        }, 280);
-      } else {
-        isSpeakingComment = false;
-        // Comment finished! Wait a small pause (220ms) and play next queued comment if any
-        clearCommentDelayTimer();
-        commentDelayTimer = window.setTimeout(() => {
-          commentDelayTimer = null;
-          if (!isSpeakingAnnouncement) {
-            playNextQueuedComment();
-          }
-        }, 220);
+      if (speechQueue.length > 0 && speechQueue[0].id === item.id) {
+        speechQueue.shift();
       }
+      resolveItem(item);
+      isProcessing = false;
+
+      if (speechQueue.length === 0) {
+        notifyIdleIfEmpty();
+        return;
+      }
+
+      // Brief clean pause (120ms) before speaking the next sentence in queue
+      clearPendingNextTimer();
+      pendingNextTimer = window.setTimeout(() => {
+        pendingNextTimer = null;
+        processSpeechQueue();
+      }, 120);
     };
 
     utterance.onend = handleDone;
     utterance.onerror = handleDone;
 
-    // Safety timeout in case browser synthesis fails to fire onend
+    // Safety timeout in case browser speech engine fails to emit onend
     clearSafetyTimer();
-    const safetyMs = Math.max(2500, Math.min(10000, (text.length / 8) * 1000 + 1500));
-    speechSafetyTimer = window.setTimeout(() => {
-      handleDone();
-    }, safetyMs);
+    const safetyMs = Math.max(
+      1800,
+      Math.min(9500, item.text.length * 95 + 1200)
+    );
+    safetyTimer = window.setTimeout(handleDone, safetyMs);
 
     synth.speak(utterance);
   } catch {
-    if (isAnnouncement) {
-      isSpeakingAnnouncement = false;
-    } else {
-      isSpeakingComment = false;
+    clearSafetyTimer();
+    if (speechQueue.length > 0 && speechQueue[0].id === item.id) {
+      speechQueue.shift();
     }
+    resolveItem(item);
+    isProcessing = false;
+    if (speechQueue.length === 0) {
+      notifyIdleIfEmpty();
+      return;
+    }
+    clearPendingNextTimer();
+    pendingNextTimer = window.setTimeout(() => {
+      pendingNextTimer = null;
+      processSpeechQueue();
+    }, 100);
   }
 }
 
+function enqueueSpeech(
+  text: string,
+  type: 'system' | 'comment',
+  options?: {
+    rate?: number;
+    pitch?: number;
+    interrupt?: boolean;
+    mutedDelayMs?: number;
+    persistUntilUnlock?: boolean;
+  }
+): Promise<void> {
+  const clean = (text || '').trim();
+  if (!clean) return Promise.resolve();
+
+  if (!voiceEnabled) {
+    const delay = options?.mutedDelayMs ?? 0;
+    if (delay > 0 && typeof window !== 'undefined') {
+      return new Promise((resolve) => {
+        window.setTimeout(resolve, delay);
+      });
+    }
+    return Promise.resolve();
+  }
+
+  // Comments must never pile up or block system announcements
+  if (type === 'comment') {
+    if (!isAudioUnlocked) return Promise.resolve();
+    const startIdx = isProcessing ? 1 : 0;
+    // Remove older unplayed comments so at most 1 fresh comment waits
+    for (let i = speechQueue.length - 1; i >= startIdx; i -= 1) {
+      if (speechQueue[i].type === 'comment') {
+        resolveItem(speechQueue[i]);
+        speechQueue.splice(i, 1);
+      }
+    }
+  } else {
+    // System announcement: purge any unplayed comment backlog so comments never delay system speech
+    const startIdx = isProcessing ? 1 : 0;
+    for (let i = speechQueue.length - 1; i >= startIdx; i -= 1) {
+      if (speechQueue[i].type === 'comment') {
+        resolveItem(speechQueue[i]);
+        speechQueue.splice(i, 1);
+      }
+    }
+
+    if (options?.interrupt) {
+      clearSpeechQueue(true);
+    }
+
+    // While audio is still locked (no user gesture yet), keep ONLY the latest pending system line
+    // so old lines never pile up and play late after the first tap ("geriden gelmesin")
+    if (!isAudioUnlocked) {
+      while (speechQueue.length > 0) {
+        resolveItem(speechQueue.shift());
+      }
+    }
+
+    // Deduplicate identical consecutive pending/current system text
+    const lastItem = speechQueue[speechQueue.length - 1];
+    if (lastItem && lastItem.type === 'system' && lastItem.text === clean) {
+      return new Promise((resolve) => {
+        lastItem.resolvers.push(resolve);
+      });
+    }
+  }
+
+  return new Promise<void>((resolve) => {
+    const newItem: SpeechQueueItem = {
+      id: ++speechSeq,
+      text: clean,
+      rate: options?.rate ?? 1.0,
+      pitch: options?.pitch ?? 1.15,
+      type,
+      createdAt: Date.now(),
+      persistUntilUnlock: options?.persistUntilUnlock,
+      resolvers: [resolve],
+    };
+
+    if (type === 'comment') {
+      speechQueue.push(newItem);
+    } else {
+      speechQueue.push(newItem);
+    }
+
+    if (isAudioUnlocked && !isProcessing && pendingNextTimer === null) {
+      processSpeechQueue();
+    } else if (
+      !isAudioUnlocked &&
+      !options?.persistUntilUnlock &&
+      typeof window !== 'undefined'
+    ) {
+      // Never deadlock async flows if user hasn't interacted yet (e.g. muted/unclicked browser)
+      const fallbackMs = options?.mutedDelayMs ?? 900;
+      window.setTimeout(() => {
+        if (!isAudioUnlocked) {
+          const idx = speechQueue.findIndex((q) => q.id === newItem.id);
+          if (idx !== -1) {
+            speechQueue.splice(idx, 1);
+          }
+          resolveItem(newItem);
+          notifyIdleIfEmpty();
+        }
+      }, fallbackMs);
+    }
+  });
+}
+
+/**
+ * Unlocks Web Audio and SpeechSynthesis on first user touch.
+ * Chrome requires a user gesture before playing audio.
+ * Drops stale queued items (>5s old) so old prompts never play late.
+ */
 export function unlockAudioAndSpeech() {
-  voiceEnabled = true;
+  if (!isAudioUnlocked) {
+    isAudioUnlocked = true;
+  }
   const ctx = getAudioContext();
   if (ctx && ctx.state === 'suspended') {
     ctx.resume().catch(() => {});
@@ -237,12 +450,99 @@ export function unlockAudioAndSpeech() {
       // ignore
     }
   }
+  const now = Date.now();
+  while (
+    speechQueue.length > 0 &&
+    !speechQueue[0].persistUntilUnlock &&
+    now - speechQueue[0].createdAt > 5000
+  ) {
+    resolveItem(speechQueue.shift());
+  }
+  if (!isProcessing && pendingNextTimer === null && speechQueue.length > 0) {
+    processSpeechQueue();
+  }
+}
+
+function handleFirstUserTouch() {
+  unlockAudioAndSpeech();
+  removeUnlockListeners();
+}
+
+function removeUnlockListeners() {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('pointerdown', handleFirstUserTouch);
+    document.removeEventListener('touchstart', handleFirstUserTouch);
+    document.removeEventListener('click', handleFirstUserTouch);
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pointerdown', handleFirstUserTouch);
+    window.removeEventListener('touchstart', handleFirstUserTouch);
+    window.removeEventListener('click', handleFirstUserTouch);
+  }
+}
+
+export function preloadVoices() {
+  if (typeof window === 'undefined') return;
+  try {
+    if (window.speechSynthesis) {
+      window.speechSynthesis.getVoices();
+      if (typeof window.speechSynthesis.addEventListener === 'function') {
+        window.speechSynthesis.addEventListener('voiceschanged', () => {
+          try {
+            window.speechSynthesis.getVoices();
+          } catch {
+            // ignore
+          }
+        });
+      }
+    }
+
+    if (!unlockListenersBound && typeof document !== 'undefined') {
+      unlockListenersBound = true;
+      document.addEventListener('pointerdown', handleFirstUserTouch, {
+        passive: true,
+      });
+      document.addEventListener('touchstart', handleFirstUserTouch, {
+        passive: true,
+      });
+      document.addEventListener('click', handleFirstUserTouch, {
+        passive: true,
+      });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+// Auto-bind gesture listener on initial load
+if (typeof window !== 'undefined') {
+  preloadVoices();
 }
 
 /**
- * High-priority Turkish speech for game announcements (turn changes, win, okey, timers, etc.).
- * Announcements immediately take precedence over comments, and any queued comments play after
- * the announcement finishes speaking.
+ * Sequential async system speech using Turkish female voice.
+ * Resolves ONLY when the spoken utterance completes (or safety timeout/muted delay).
+ */
+export function speakTurkishAsync(
+  text: string,
+  options?: {
+    rate?: number;
+    pitch?: number;
+    interrupt?: boolean;
+    priority?: 'announcement' | 'comment';
+    mutedDelayMs?: number;
+    persistUntilUnlock?: boolean;
+  }
+): Promise<void> {
+  if (options?.priority === 'comment') {
+    return enqueueSpeech(text, 'comment', options);
+  }
+  return enqueueSpeech(text, 'system', options);
+}
+
+/**
+ * Standard system announcement speech using Turkish female voice.
+ * Added to FIFO queue: waits if a previous sentence is still speaking.
  */
 export function speakTurkish(
   text: string,
@@ -251,141 +551,33 @@ export function speakTurkish(
     pitch?: number;
     interrupt?: boolean;
     priority?: 'announcement' | 'comment';
+    mutedDelayMs?: number;
+    persistUntilUnlock?: boolean;
   }
 ) {
-  if (options?.priority === 'comment') {
-    speakCommentTurkish(text, options);
-    return;
-  }
-
-  if (
-    !voiceEnabled ||
-    typeof window === 'undefined' ||
-    !window.speechSynthesis ||
-    typeof SpeechSynthesisUtterance === 'undefined'
-  ) {
-    return;
-  }
-
-  clearCommentDelayTimer();
-
-  const synth = window.speechSynthesis;
-  synth.resume();
-
-  // If a comment is currently speaking, stop it immediately so the announcement speaks first!
-  if (isSpeakingComment && currentUtterance) {
-    try {
-      synth.cancel();
-    } catch {
-      // ignore
-    }
-    isSpeakingComment = false;
-    currentUtterance = null;
-  } else if (options?.interrupt !== false && isSpeakingAnnouncement) {
-    try {
-      synth.cancel();
-    } catch {
-      // ignore
-    }
-    isSpeakingAnnouncement = false;
-    currentUtterance = null;
-  }
-
-  const rate = options?.rate ?? 1.0;
-  const pitch = options?.pitch ?? 1.18;
-  speakDirect(text, rate, pitch, true);
+  void speakTurkishAsync(text, options);
 }
 
 /**
- * Low-priority speech for live TikTok viewer comments.
- * If an announcement is speaking, the comment waits in queue and is spoken after the announcement ends.
- * Never talks over an announcement or another comment.
+ * Low-priority speech for TikTok stream comments.
+ * Added to the FIFO queue; plays after current sentence finishes.
  */
 export function speakCommentTurkish(
   text: string,
   options?: { rate?: number; pitch?: number }
 ) {
-  if (
-    !voiceEnabled ||
-    typeof window === 'undefined' ||
-    !window.speechSynthesis ||
-    typeof SpeechSynthesisUtterance === 'undefined'
-  ) {
-    return;
-  }
-
-  const item: CommentSpeechItem = {
-    id: ++speechIdSeq,
-    text,
-    rate: options?.rate ?? 1.0,
-    pitch: options?.pitch ?? 1.18,
-  };
-
-  // If an announcement is currently speaking, queue the comment to play after the announcement finishes
-  if (isSpeakingAnnouncement) {
-    if (queuedComments.length >= 2) {
-      queuedComments.shift();
-    }
-    queuedComments.push(item);
-    return;
-  }
-
-  // If another comment is currently speaking, queue this comment
-  if (isSpeakingComment || window.speechSynthesis.speaking) {
-    if (queuedComments.length >= 2) {
-      queuedComments.shift();
-    }
-    queuedComments.push(item);
-    return;
-  }
-
-  speakDirect(item.text, item.rate, item.pitch, false);
+  void enqueueSpeech(text, 'comment', options);
 }
 
-export function speakLinkWelcome(force = false) {
-  const now = Date.now();
-  if (!force && now - lastLinkWelcomeAt < 1200) {
-    return;
-  }
-  lastLinkWelcomeAt = now;
-  unlockAudioAndSpeech();
-  speakTurkish(LINK_WELCOME_VOICE, {
-    rate: 1.0,
-    pitch: 1.18,
-    interrupt: true,
-  });
-}
+export const LINK_WELCOME_VOICE =
+  "TikTok Okey Masasına hoş geldin. Kodun ekranda. Kodu kopyala, TikTok'a dön, yorumlara yapıştır ve gönder. 1 dakikan var.";
 
-export function preloadVoices() {
-  if (typeof window === 'undefined' || !window.speechSynthesis) return;
-  try {
-    window.speechSynthesis.getVoices();
-    if (typeof window.speechSynthesis.addEventListener === 'function') {
-      window.speechSynthesis.addEventListener('voiceschanged', () => {
-        try {
-          window.speechSynthesis.getVoices();
-        } catch {
-          // ignore
-        }
-      });
-    }
-    if (!firstTouchBound && typeof document !== 'undefined') {
-      firstTouchBound = true;
-      const unlockOnce = () => {
-        unlockAudioAndSpeech();
-        document.removeEventListener('pointerdown', unlockOnce);
-        document.removeEventListener('touchstart', unlockOnce);
-      };
-      document.addEventListener('pointerdown', unlockOnce, { passive: true });
-      document.addEventListener('touchstart', unlockOnce, { passive: true });
-    }
-  } catch {
-    // ignore
-  }
+export function speakLinkWelcome(_force = false) {
+  // Silenced to satisfy user requirement: "Başka hiçbir şey söylemesin"
 }
 
 export function playTileClickSound() {
-  if (!voiceEnabled) return;
+  if (!voiceEnabled || !isAudioUnlocked) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -410,7 +602,7 @@ export function playTileClickSound() {
 }
 
 export function playTileDiscardSound() {
-  if (!voiceEnabled) return;
+  if (!voiceEnabled || !isAudioUnlocked) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -435,7 +627,7 @@ export function playTileDiscardSound() {
 }
 
 export function playChimeSound() {
-  if (!voiceEnabled) return;
+  if (!voiceEnabled || !isAudioUnlocked) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -460,7 +652,7 @@ export function playChimeSound() {
 }
 
 export function playCountdownTickSound(num: number) {
-  if (!voiceEnabled) return;
+  if (!voiceEnabled || !isAudioUnlocked) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 

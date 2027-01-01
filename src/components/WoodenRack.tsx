@@ -1,5 +1,5 @@
 import React, { RefObject, useCallback, useEffect, useRef, useState } from 'react';
-import { Crown, Trophy } from 'lucide-react';
+import { Crown, Lock, Sparkles } from 'lucide-react';
 import { Tile } from '../types/okey';
 import { detectRackMeldHighlights, OkeySpec } from '../utils/okeyLogic';
 import { BlackOkeyTile } from './BlackOkeyTile';
@@ -8,7 +8,7 @@ interface WoodenRackProps {
   slots: (Tile | null)[]; // 3 rows x 8 columns = 24 slots
   okeySpec: OkeySpec;
   onMoveOrSwap: (fromIndex: number, toIndex: number) => void;
-  onTestWin: () => void;
+  onTestWin?: () => void;
   onAttemptFinish: () => void;
   onSubmitComment: (text: string) => void;
   discardBoxRef: RefObject<HTMLDivElement | null>;
@@ -205,29 +205,31 @@ export function WoodenRack({
       aria-label="Kahverengi Istaka"
       className="relative z-10 w-full px-1.5 pt-0.5 pb-1 select-none shrink-0"
     >
-      {/* Ultra-compact Bar Directly Above Rack: "Test: Kazandım" + "Bitir" + short "Yorum yaz..." & "Gönder" */}
+      {/* Ultra-compact Bar Directly Above Rack: "Bitti" + short "Yorum yaz..." & "Gönder" */}
       <div className="flex items-center justify-between gap-1 mb-1">
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={onTestWin}
-            className="shrink-0 h-[22px] px-1.5 rounded-lg bg-gradient-to-b from-yellow-200 via-amber-400 to-amber-500 hover:brightness-110 active:scale-105 border border-yellow-100 text-[#231202] font-display text-[9px] font-extrabold tracking-wide shadow-[0_2px_6px_rgba(250,204,21,0.4),0_1px_0_#925e04] flex items-center gap-0.5 cursor-pointer transition-transform whitespace-nowrap"
-          >
-            <Trophy className="w-2.5 h-2.5 shrink-0" />
-            <span>Test: Kazandım</span>
-          </button>
-
-          <button
-            type="button"
             onClick={onAttemptFinish}
             disabled={!canFinish}
-            className={`shrink-0 h-[22px] px-2 rounded-lg bg-gradient-to-b from-emerald-300 via-emerald-500 to-emerald-600 border border-emerald-100 text-[#052e16] font-display text-[9px] font-extrabold tracking-wide shadow-[0_2px_6px_rgba(16,185,129,0.4)] flex items-center transition-all whitespace-nowrap ${
+            aria-label="Bitti"
+            className={`shrink-0 h-[22px] px-2.5 rounded-lg border font-display text-[9.5px] font-extrabold tracking-wide flex items-center gap-1 transition-all whitespace-nowrap ${
               canFinish
-                ? 'hover:brightness-110 active:scale-105 cursor-pointer'
-                : 'opacity-45 cursor-not-allowed'
+                ? 'bg-gradient-to-b from-yellow-300 via-amber-400 to-amber-500 border-yellow-100 text-[#1e0f02] hover:brightness-110 active:scale-105 cursor-pointer shadow-[0_0_12px_rgba(250,204,21,0.7)] animate-pulse'
+                : 'bg-black/60 border-zinc-700/60 text-zinc-400 opacity-60 cursor-not-allowed'
             }`}
           >
-            Bitir
+            {canFinish ? (
+              <>
+                <Sparkles className="w-2.5 h-2.5 text-[#1e0f02]" />
+                <span>Bitti</span>
+              </>
+            ) : (
+              <>
+                <Lock className="w-2.5 h-2.5 text-zinc-400" />
+                <span>Bitti</span>
+              </>
+            )}
           </button>
         </div>
 

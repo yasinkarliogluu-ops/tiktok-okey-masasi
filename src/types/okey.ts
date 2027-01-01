@@ -1,4 +1,12 @@
-export type TabId = 'yayin' | 'link' | 'bekleme' | 'oyun';
+export type TabId = 'yayin' | 'link' | 'bekleme' | 'oyun' | 'ayarlar';
+
+export interface AdminSettings {
+  codeDurationSeconds: number;
+  countdownSeconds: number;
+  selectedPlayerCount: number;
+  voiceEnabled: boolean;
+  likeRankingEnabled: boolean;
+}
 
 export type TileColor = 'red' | 'blue' | 'black' | 'orange';
 

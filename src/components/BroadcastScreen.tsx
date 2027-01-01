@@ -1,693 +1,993 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Crown, Heart, Sparkles, Timer, Users } from 'lucide-react';
-import avatarElif from '../assets/images/avatar_elif_1798725640190.jpg';
-import { playChimeSound, playTileClickSound, speakTurkish } from '../utils/audio';
+import { RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  INITIAL_PLAYERS,
-  LIKE_RACE_POOL,
-  LikeRaceCandidate,
-} from '../utils/okeyLogic';
+  CheckCircle2,
+  Crown,
+  Gift,
+  Heart,
+  MessageCircle,
+  Radio,
+  RotateCcw,
+  Sparkles,
+  Trophy,
+  UserPlus,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import {
+  AdminSettings,
+  DiscardBoxMap,
+  PlayerId,
+  PlayerInfo,
+  Tile,
+} from '../types/okey';
+import {
+  playChimeSound,
+  playCountdownTickSound,
+  playTileClickSound,
+  speakTurkish,
+  unlockAudioAndSpeech,
+  waitForSpeechIdle,
+} from '../utils/audio';
+import {
+  FLOW_COUNTDOWN_NUMBERS,
+  getCountdownWord,
+  PLAYER_FLOW_COPY,
+  speakFlowLine,
+} from '../utils/playerFlow';
+import { GameTable } from './GameTable';
+import { WaitingSeatId } from './WaitingRoomTable';
 
-
-
-
-
-
-
-const voiceQueue: string[] = [];
-let voicePlaying = false;
-let voiceUnlocked = false;
-const playNextVoice = () => {
-  if (voicePlaying || !voiceUnlocked) return;
-  const text = voiceQueue.shift();
-  if (!text) return;
-  voicePlaying = true;
-  let finished = false;
-  const done = () => { if (finished) return; finished = true; voicePlaying = false; playNextVoice(); };
-  try {
-    const synth = window.speechSynthesis;
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18;
-    const tr = synth.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('tr'));
-    const female = tr.find((v) => /female|woman|kadın|filiz|emel|sevim|yelda/i.test(v.name)) || tr[0];
-    if (female) u.voice = female;
-    u.onend = done; u.onerror = done;
-    synth.resume(); synth.speak(u);
-    window.setTimeout(done, 30000);
-  } catch { done(); }
-};
-const speakAuto = (text: string) => { voiceQueue.push(text); playNextVoice(); };
-if (typeof window !== 'undefined') {
-  window.addEventListener('pointerdown', () => {
-    if (voiceUnlocked) return;
-    voiceUnlocked = true;
-    try { window.speechSynthesis?.getVoices(); window.speechSynthesis?.resume(); } catch {}
-    playNextVoice();
-  });
+export interface SeatedBroadcastPlayer {
+  seatId: WaitingSeatId;
+  key?: string;
+  name: string;
+  avatarUrl: string;
+  likes?: number;
+  votes?: number;
+  verified?: boolean;
+  joinedWaiting?: boolean;
+  joinedAt: number;
 }
 
-const CODE_COUNTDOWN_SECONDS = 59;
+export interface LikeLeaderboardItem {
+  key: string;
+  name: string;
+  avatarUrl: string;
+  likes: number;
+}
+
+export interface VoteLeaderboardItem {
+  seatId: WaitingSeatId;
+  key: string;
+  name: string;
+  avatarUrl: string;
+  votes: number;
+}
+
+export interface StreamBubbleEvent {
+  id: string;
+  type: 'comment' | 'like' | 'gift';
+  author: string;
+  text: string;
+  avatarUrl: string | null;
+  count?: number;
+  createdAt: number;
+}
 
 interface BroadcastScreenProps {
-  comments?: { text: string }[];
-  keptWinnerName: string | null;
-  keptWinnerAvatarUrl?: string | null;
-  kickedPlayerNames?: string[];
-  onEnterWaiting: () => void;
-  onTablePlayersChange?: (
-    players: { id: string; seatIndex: number; name: string; avatarUrl?: string }[]
-  ) => void;
+  activeCode: string;
+  settings: AdminSettings;
+  winner: PlayerInfo | null;
+  onCodeIssued: (code: string) => void;
+  onSeatedPlayersSync: (seated: SeatedBroadcastPlayer[]) => void;
+  onStartBroadcastMatch: () => void;
+  players: Record<PlayerId, PlayerInfo>;
+  activeTurn: PlayerId;
+  indicatorTile: Tile;
+  deckCount: number;
+  myTileCount: number;
+  turnSecondsLeft: number;
+  eliminatedPlayers: Record<PlayerId, boolean>;
+  canDraw: boolean;
+  onDrawTile: () => void;
+  discards: DiscardBoxMap;
+  canTakeFromZeynep: boolean;
+  onTakeFromZeynep: (targetSlotIndex?: number) => void;
+  discardBoxRef: RefObject<HTMLDivElement | null>;
+  rackSlotRefs: RefObject<(HTMLDivElement | null)[]>;
+  onZeynepDragHover: (slotIndex: number | null) => void;
+  isDraggingTile: boolean;
+  isDragOverDiscard: boolean;
 }
 
-type LikeRaceEntry = LikeRaceCandidate;
-
-interface SelectedCodePlayer {
-  id: string;
-  name: string;
-  code: string;
-  avatarUrl?: string;
-  ringClass: string;
+interface BroadcastSeatStyle {
+  id: WaitingSeatId;
+  ringGradient: string;
+  ringGlow: string;
+  chairBg: string;
+  chairBorder: string;
+  pillBorder: string;
+  burstColor: string;
+  emptyIconColor: string;
   positionClass: string;
-  confirmed: boolean;
-  isChampion?: boolean;
+  sizeClass: string;
+  crowned?: boolean;
 }
 
-const BASE_LIKE_RACE: LikeRaceEntry[] = LIKE_RACE_POOL;
-const fallbackAvatar = (name: string) => `https://i.pravatar.cc/80?u=${encodeURIComponent(name)}`;
-
-const INITIAL_SELECTED_FOUR: SelectedCodePlayer[] = [
+const BROADCAST_SEATS: BroadcastSeatStyle[] = [
   {
     id: 'elif',
-    name: 'Elif',
-    code: '5194',
-    avatarUrl: avatarElif,
-    ringClass: 'from-sky-300 via-sky-500 to-blue-700',
-    positionClass: '-top-[26px] left-1/2 -translate-x-1/2',
-    confirmed: false,
+    ringGradient: 'from-sky-200 via-sky-500 to-blue-700',
+    ringGlow:
+      'shadow-[0_0_24px_rgba(56,189,248,0.88),0_6px_16px_rgba(0,0,0,0.7)]',
+    chairBg: 'from-sky-900/85 via-blue-950/90 to-slate-950/95',
+    chairBorder: 'border-sky-300/65',
+    pillBorder: 'border-sky-400/80',
+    burstColor: 'border-sky-300 shadow-[0_0_26px_rgba(56,189,248,0.95)]',
+    emptyIconColor: 'text-sky-300/80',
+    positionClass: '-top-[30px] left-1/2 -translate-x-1/2',
+    sizeClass: 'w-[60px] h-[60px] sm:w-[64px] sm:h-[64px]',
   },
   {
     id: 'baran',
-    name: 'Baran',
-    code: '3628',
-    avatarUrl: INITIAL_PLAYERS.baran.avatarUrl,
-    ringClass: 'from-pink-300 via-fuchsia-500 to-purple-700',
+    ringGradient: 'from-pink-200 via-fuchsia-500 to-purple-700',
+    ringGlow:
+      'shadow-[0_0_24px_rgba(244,114,182,0.88),0_6px_16px_rgba(0,0,0,0.7)]',
+    chairBg: 'from-fuchsia-900/85 via-purple-950/90 to-slate-950/95',
+    chairBorder: 'border-pink-300/65',
+    pillBorder: 'border-pink-400/80',
+    burstColor: 'border-pink-300 shadow-[0_0_26px_rgba(244,114,182,0.95)]',
+    emptyIconColor: 'text-pink-300/80',
     positionClass: 'top-1/2 -translate-y-1/2 -left-[2px]',
-    confirmed: false,
+    sizeClass: 'w-[60px] h-[60px] sm:w-[64px] sm:h-[64px]',
   },
   {
     id: 'zeynep',
-    name: 'Zeynep',
-    code: '7041',
-    avatarUrl: INITIAL_PLAYERS.zeynep.avatarUrl,
-    ringClass: 'from-emerald-300 via-emerald-500 to-green-700',
+    ringGradient: 'from-emerald-200 via-emerald-500 to-green-700',
+    ringGlow:
+      'shadow-[0_0_24px_rgba(52,211,153,0.88),0_6px_16px_rgba(0,0,0,0.7)]',
+    chairBg: 'from-emerald-900/85 via-green-950/90 to-slate-950/95',
+    chairBorder: 'border-emerald-300/65',
+    pillBorder: 'border-emerald-400/80',
+    burstColor: 'border-emerald-300 shadow-[0_0_26px_rgba(52,211,153,0.95)]',
+    emptyIconColor: 'text-emerald-300/80',
     positionClass: 'top-1/2 -translate-y-1/2 -right-[2px]',
-    confirmed: false,
+    sizeClass: 'w-[60px] h-[60px] sm:w-[64px] sm:h-[64px]',
   },
   {
     id: 'sen',
-    name: 'Sen',
-    code: '8472',
-    avatarUrl: INITIAL_PLAYERS.sen.avatarUrl,
-    ringClass: 'from-yellow-200 via-amber-400 to-orange-600',
-    positionClass: '-bottom-[28px] left-1/2 -translate-x-1/2',
-    confirmed: false,
+    ringGradient: 'from-yellow-200 via-amber-400 to-orange-600',
+    ringGlow:
+      'shadow-[0_0_28px_rgba(251,191,36,0.92),0_6px_18px_rgba(0,0,0,0.75)]',
+    chairBg: 'from-amber-800/85 via-orange-950/90 to-stone-950/95',
+    chairBorder: 'border-amber-300/75',
+    pillBorder: 'border-amber-300/90',
+    burstColor: 'border-amber-200 shadow-[0_0_30px_rgba(251,191,36,0.98)]',
+    emptyIconColor: 'text-amber-300/80',
+    positionClass: '-bottom-[32px] left-1/2 -translate-x-1/2',
+    sizeClass: 'w-[68px] h-[68px] sm:w-[72px] sm:h-[72px]',
+    crowned: true,
   },
 ];
 
-function generateUniqueCode(usedCodes: Set<string>): string {
-  for (let i = 0; i < 500; i += 1) {
-    const candidate = String(1000 + Math.floor(Math.random() * 9000));
-    if (!usedCodes.has(candidate)) {
-      usedCodes.add(candidate);
-      return candidate;
-    }
-  }
-  const fallback = String(1000 + ((usedCodes.size * 73) % 9000));
-  usedCodes.add(fallback);
-  return fallback;
+const SPARKLE_SPOTS = [
+  { top: '-12px', left: '16%', size: 'w-3 h-3', dur: '2.4s', delay: '0s' },
+  { top: '8%', right: '14%', size: 'w-3.5 h-3.5', dur: '3.1s', delay: '0.6s' },
+  { bottom: '18%', left: '12%', size: 'w-2.5 h-2.5', dur: '2.7s', delay: '1.1s' },
+  { bottom: '10%', right: '17%', size: 'w-3 h-3', dur: '2.9s', delay: '0.3s' },
+  { top: '34%', left: '22%', size: 'w-2 h-2', dur: '2.2s', delay: '0.9s' },
+  { top: '28%', right: '24%', size: 'w-2 h-2', dur: '2.6s', delay: '1.4s' },
+];
+
+function formatDurationSpoken(seconds: number): string {
+  if (seconds === 60) return '1 dakika';
+  return `${seconds} saniye`;
 }
 
-function formatLikes(value: number): string {
-  return value.toLocaleString('tr-TR');
+function speakSelectionPrompt(names: string[], durationSeconds: number) {
+  if (!names.length) return;
+  const durationLabel = formatDurationSpoken(durationSeconds);
+  speakTurkish(
+    `${names.join(', ')}, profil sayfamdan linki tıklayarak çıkan kodu kopyalayın, yayına yorum olarak yazın, ${durationLabel} süreniz var`
+  );
 }
 
 export function BroadcastScreen({
-  comments = [],
-  keptWinnerName,
-  keptWinnerAvatarUrl,
-  kickedPlayerNames = [],
-  onEnterWaiting,
-  onTablePlayersChange,
+  activeCode,
+  settings,
+  winner,
+  onCodeIssued,
+  onSeatedPlayersSync,
+  onStartBroadcastMatch,
+  players,
+  activeTurn,
+  indicatorTile,
+  deckCount,
+  myTileCount,
+  turnSecondsLeft,
+  eliminatedPlayers,
+  canDraw,
+  onDrawTile,
+  discards,
+  canTakeFromZeynep,
+  onTakeFromZeynep,
+  discardBoxRef,
+  rackSlotRefs,
+  onZeynepDragHover,
+  isDraggingTile,
+  isDragOverDiscard,
 }: BroadcastScreenProps) {
-  const [likeList, setLikeList] = useState<LikeRaceEntry[]>(BASE_LIKE_RACE);
-  const [selectedMode, setSelectedMode] = useState(false);
-  const [selectedPlayers, setSelectedPlayers] = useState<SelectedCodePlayer[]>(
-    INITIAL_SELECTED_FOUR
-  );
-  const [countdown, setCountdown] = useState(CODE_COUNTDOWN_SECONDS);
-  const [raceCountdown, setRaceCountdown] = useState(59);
-  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [usernameInput, setUsernameInput] = useState('');
+  const [connected, setConnected] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [connectedUsername, setConnectedUsername] = useState('');
+  const [streamError, setStreamError] = useState<string | null>(null);
 
-  const likeListRef = useRef(likeList);
-  const selectedRef = useRef(selectedPlayers);
-  const usedCodesRef = useRef<Set<string>>(
-    new Set(INITIAL_SELECTED_FOUR.map((p) => p.code))
+  const [streamEvents, setStreamEvents] = useState<StreamBubbleEvent[]>([]);
+  const [seatedPlayers, setSeatedPlayers] = useState<SeatedBroadcastPlayer[]>([]);
+  const [likeLeaderboard, setLikeLeaderboard] = useState<LikeLeaderboardItem[]>(
+    []
   );
-  const triedIdsRef = useRef<Set<string>>(
-    new Set(INITIAL_SELECTED_FOUR.map((p) => p.id))
+  const [voteLeaderboard, setVoteLeaderboard] = useState<VoteLeaderboardItem[]>(
+    []
   );
+  const [flashSeats, setFlashSeats] = useState<Record<WaitingSeatId, boolean>>({
+    elif: false,
+    baran: false,
+    zeynep: false,
+    sen: false,
+  });
+
+  const [secondsLeft, setSecondsLeft] = useState(() =>
+    Math.max(0, settings.countdownSeconds - 1)
+  );
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const [isCountdownSequence, setIsCountdownSequence] = useState(false);
+  const [showLiveGame, setShowLiveGame] = useState(false);
+
+  const prevSeatedSignatureRef = useRef('');
+  const prevSeatedIdsRef = useRef<Set<WaitingSeatId>>(new Set());
+  const lastReplacementIdRef = useRef<number | null>(null);
+  const initialSelectionSpokenRef = useRef(false);
+  const countdownStartedRef = useRef(false);
+
+  const settingsRef = useRef(settings);
+  const onCodeIssuedRef = useRef(onCodeIssued);
+  const onSeatedSyncRef = useRef(onSeatedPlayersSync);
+  const onStartMatchRef = useRef(onStartBroadcastMatch);
 
   useEffect(() => {
-    likeListRef.current = likeList;
-  }, [likeList]);
+    settingsRef.current = settings;
+  }, [settings]);
 
   useEffect(() => {
-    selectedRef.current = selectedPlayers;
-  }, [selectedPlayers]);
+    onCodeIssuedRef.current = onCodeIssued;
+  }, [onCodeIssued]);
 
-  // Subtle flowing like race increments every 1.4s
   useEffect(() => {
-    const interval = window.setInterval(() => {
-      setLikeList((prev) => {
-        const next = prev.map((entry, idx) => ({
-          ...entry,
-          likes:
-            entry.likes +
-            Math.floor(Math.random() * (idx < 4 ? 85 : 60)) +
-            12,
-        }));
-        return next.sort((a, b) => b.likes - a.likes);
-      });
-    }, 1400);
-    return () => window.clearInterval(interval);
+    onSeatedSyncRef.current = onSeatedPlayersSync;
+  }, [onSeatedPlayersSync]);
+
+  useEffect(() => {
+    onStartMatchRef.current = onStartBroadcastMatch;
+  }, [onStartBroadcastMatch]);
+
+  const issueFreshCodeQuietly = useCallback(() => {
+    fetch('/api/code/issue', { method: 'POST' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { code?: string } | null) => {
+        if (data?.code) {
+          onCodeIssuedRef.current(data.code);
+        }
+      })
+      .catch(() => {});
   }, []);
 
-  // Replace ALL unconfirmed players at once with next ranked reserve players (5, 6, 7, ...)
-  // Each replacement gets a guaranteed unique fresh 4-digit code; old codes are invalidated.
-  const replaceUnconfirmedAndReset = useCallback(() => {
-    const current = selectedRef.current;
-    const unconfirmedIndices = current
-      .map((p, idx) => (!p.confirmed ? idx : -1))
-      .filter((idx) => idx !== -1);
+  useEffect(() => {
+    issueFreshCodeQuietly();
+  }, [issueFreshCodeQuietly]);
 
-    if (unconfirmedIndices.length === 0) {
-      playChimeSound();
-      onEnterWaiting();
+  // Poll server for TikTok stream state, top-4 like candidates, live votes, round countdown & replacements
+  useEffect(() => {
+    let cancelled = false;
+    const pollStream = async () => {
+      try {
+        const res = await fetch('/api/tiktok/stream-state');
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          connected?: boolean;
+          connecting?: boolean;
+          username?: string;
+          error?: string | null;
+          events?: StreamBubbleEvent[];
+          seatedPlayers?: SeatedBroadcastPlayer[];
+          likeLeaderboard?: LikeLeaderboardItem[];
+          voteLeaderboard?: VoteLeaderboardItem[];
+          roundSecondsLeft?: number;
+          replacementEvent?: { id: number; names: string[] } | null;
+          allJoinedWaiting?: boolean;
+        };
+        if (cancelled) return;
+
+        setConnected(Boolean(data.connected));
+        setConnecting(Boolean(data.connecting));
+        if (data.username) {
+          setConnectedUsername(data.username);
+        }
+        if (data.error) {
+          setStreamError(data.error);
+        } else if (data.connected) {
+          setStreamError(null);
+        }
+        if (Array.isArray(data.events)) {
+          setStreamEvents(data.events);
+        }
+        if (Array.isArray(data.likeLeaderboard)) {
+          setLikeLeaderboard(data.likeLeaderboard);
+        }
+        if (Array.isArray(data.voteLeaderboard)) {
+          setVoteLeaderboard(data.voteLeaderboard);
+        }
+
+        const nextSeated = Array.isArray(data.seatedPlayers)
+          ? data.seatedPlayers
+          : [];
+        const prevIds = prevSeatedIdsRef.current;
+        const newlySeated = nextSeated.filter((p) => !prevIds.has(p.seatId));
+
+        if (newlySeated.length > 0) {
+          playChimeSound();
+          newlySeated.forEach((p) => {
+            setFlashSeats((prev) => ({ ...prev, [p.seatId]: true }));
+            window.setTimeout(() => {
+              setFlashSeats((prev) => ({ ...prev, [p.seatId]: false }));
+            }, 750);
+          });
+        }
+
+        prevSeatedIdsRef.current = new Set(nextSeated.map((p) => p.seatId));
+        setSeatedPlayers(nextSeated);
+        onSeatedSyncRef.current(nextSeated);
+
+        const unverifiedNames = nextSeated
+          .filter((p) => !p.verified)
+          .map((p) => p.name);
+        const signature = nextSeated.map((p) => `${p.seatId}:${p.name}`).join('|');
+
+        if (
+          data.replacementEvent &&
+          data.replacementEvent.id !== lastReplacementIdRef.current &&
+          data.replacementEvent.names.length > 0
+        ) {
+          lastReplacementIdRef.current = data.replacementEvent.id;
+          speakSelectionPrompt(
+            data.replacementEvent.names,
+            settingsRef.current.countdownSeconds
+          );
+          issueFreshCodeQuietly();
+        } else if (
+          !initialSelectionSpokenRef.current &&
+          unverifiedNames.length > 0 &&
+          nextSeated.length >= settingsRef.current.selectedPlayerCount
+        ) {
+          initialSelectionSpokenRef.current = true;
+          speakSelectionPrompt(
+            unverifiedNames,
+            settingsRef.current.countdownSeconds
+          );
+        } else if (
+          !initialSelectionSpokenRef.current &&
+          signature &&
+          signature !== prevSeatedSignatureRef.current &&
+          unverifiedNames.length > 0 &&
+          !settingsRef.current.likeRankingEnabled
+        ) {
+          initialSelectionSpokenRef.current = true;
+          speakSelectionPrompt(
+            unverifiedNames,
+            settingsRef.current.countdownSeconds
+          );
+        }
+        prevSeatedSignatureRef.current = signature;
+
+        if (typeof data.roundSecondsLeft === 'number') {
+          const maxDisp = Math.max(0, settingsRef.current.countdownSeconds - 1);
+          const disp =
+            data.roundSecondsLeft >= settingsRef.current.countdownSeconds
+              ? maxDisp
+              : data.roundSecondsLeft;
+          setSecondsLeft(disp);
+        }
+
+        if (data.allJoinedWaiting && !showLiveGame && !countdownStartedRef.current) {
+          countdownStartedRef.current = true;
+          setIsCountdownSequence(true);
+        }
+      } catch {
+        // ignore transient polling failure
+      }
+    };
+
+    pollStream();
+    const interval = window.setInterval(pollStream, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [showLiveGame, issueFreshCodeQuietly]);
+
+  // Sequential async countdown: Oyun başlıyor -> 9 -> 8 -> 7 -> launch GameTable after 7 finishes
+  useEffect(() => {
+    if (!isCountdownSequence || showLiveGame) return;
+    let cancelled = false;
+
+    (async () => {
+      await waitForSpeechIdle();
+      if (cancelled) return;
+
+      await speakFlowLine(PLAYER_FLOW_COPY.gameStarting, { mutedDelayMs: 700 });
+      if (cancelled) return;
+
+      for (const num of FLOW_COUNTDOWN_NUMBERS) {
+        if (cancelled) return;
+        setCountdown(num);
+        if (num <= 7) {
+          playChimeSound();
+        } else {
+          playCountdownTickSound(num);
+        }
+        const word = getCountdownWord(num);
+        if (word) {
+          await speakFlowLine(word, { mutedDelayMs: 900 });
+        }
+      }
+
+      if (cancelled) return;
+      setCountdown(null);
+      setIsCountdownSequence(false);
+      countdownStartedRef.current = false;
+      onStartMatchRef.current();
+      setShowLiveGame(true);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isCountdownSequence, showLiveGame]);
+
+  const handleConnectStream = async (e: React.FormEvent) => {
+    e.preventDefault();
+    unlockAudioAndSpeech();
+    const cleaned = usernameInput.trim().replace(/^@+/, '');
+    if (!cleaned) {
+      playTileClickSound();
+      setStreamError('Lütfen TikTok kullanıcı adını yazınız.');
       return;
     }
 
-    const updated = [...current];
-    const incomingNames: string[] = [];
-
-    unconfirmedIndices.forEach((seatIdx) => {
-      const oldPlayer = updated[seatIdx];
-      // Find next highest-liked player who hasn't been tried yet
-      let replacement = likeListRef.current.find(
-        (entry) => !triedIdsRef.current.has(entry.id)
-      );
-
-      // If all reserves were cycled through, wrap around keeping confirmed players seated
-      if (!replacement) {
-        const confirmedBaseIds = new Set(
-          updated.filter((p) => p.confirmed).map((p) => p.id.split('-')[0])
-        );
-        triedIdsRef.current = new Set(confirmedBaseIds);
-        replacement =
-          likeListRef.current.find(
-            (entry) => !triedIdsRef.current.has(entry.id)
-          ) ?? likeListRef.current[4];
-      }
-
-      triedIdsRef.current.add(replacement.id);
-      const newCode = generateUniqueCode(usedCodesRef.current);
-      incomingNames.push(replacement.name);
-
-      updated[seatIdx] = {
-        ...oldPlayer,
-        id: `${replacement.id}-${Date.now()}-${seatIdx}`,
-        name: replacement.name,
-        code: newCode,
-        avatarUrl: replacement.avatarUrl,
-        confirmed: false,
+    setConnecting(true);
+    setStreamError(null);
+    try {
+      const res = await fetch('/api/tiktok/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: cleaned }),
+      });
+      const data = (await res.json()) as {
+        connected?: boolean;
+        username?: string;
+        error?: string;
       };
-    });
-
-    setSelectedPlayers(updated);
-    onTablePlayersChange?.(
-      updated.map((p, seatIndex) => ({
-        id: p.id,
-        seatIndex,
-        name: p.name,
-        avatarUrl: p.avatarUrl,
-      }))
-    );
-    setCountdown(CODE_COUNTDOWN_SECONDS);
-    setStatusNote(
-      `${incomingNames.join(', ')} geldi (${unconfirmedIndices.length} yeni kod)`
-    );
-    playChimeSound();
-    speakAuto('Elli dokuz saniyeniz var. Profilimden linki tıklayarak çıkan kodu TikTok yayınından yoruma yazınız, yoksa oyuna alınamayacaksınız.');
-  }, [onEnterWaiting, onTablePlayersChange]);
-
-  // Continuous nonstop 59-second countdown on the code screen until all 4 are confirmed
-  useEffect(() => {
-    if (!selectedMode) return;
-    const interval = window.setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          window.setTimeout(() => replaceUnconfirmedAndReset(), 0);
-          return CODE_COUNTDOWN_SECONDS;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [selectedMode, replaceUnconfirmedAndReset]);
-
-  const handleSelectTopFour = () => {
-    playChimeSound();
-    usedCodesRef.current = new Set();
-    triedIdsRef.current = new Set();
-
-    let initial: SelectedCodePlayer[];
-    if (keptWinnerName) {
-      const kickedSet = new Set(kickedPlayerNames);
-      const challengersPool = likeListRef.current.filter(
-        (entry) => entry.name !== keptWinnerName && !kickedSet.has(entry.name)
-      );
-      const fallbackPool = likeListRef.current.filter(
-        (entry) => entry.name !== keptWinnerName
-      );
-      const picked: LikeRaceEntry[] = [];
-      for (const candidate of [...challengersPool, ...fallbackPool]) {
-        if (picked.length >= 3) break;
-        if (!picked.some((p) => p.name === candidate.name)) {
-          picked.push(candidate);
-        }
+      setConnecting(false);
+      if (data.connected) {
+        setConnected(true);
+        setConnectedUsername(data.username || cleaned);
+        setStreamError(null);
+        playChimeSound();
+      } else {
+        setConnected(false);
+        setStreamError(data.error || 'Yayına bağlanılamadı.');
+        playTileClickSound();
       }
-
-      let challengerIdx = 0;
-      initial = INITIAL_SELECTED_FOUR.map((seat, idx) => {
-        if (seat.id === 'sen') {
-          triedIdsRef.current.add(seat.id);
-          return {
-            ...seat,
-            name: keptWinnerName,
-            code: '',
-            avatarUrl:
-              keptWinnerAvatarUrl !== undefined
-                ? keptWinnerAvatarUrl || undefined
-                : INITIAL_PLAYERS.sen.avatarUrl,
-            confirmed: true,
-            isChampion: true,
-          };
-        }
-        const challenger = picked[challengerIdx];
-        challengerIdx += 1;
-        if (challenger) triedIdsRef.current.add(challenger.id);
-        const code = generateUniqueCode(usedCodesRef.current);
-        return {
-          ...seat,
-          id: challenger ? `${challenger.id}-${Date.now()}-${idx}` : seat.id,
-          name: challenger?.name || seat.name,
-          code,
-          avatarUrl: challenger?.avatarUrl,
-          confirmed: false,
-          isChampion: false,
-        };
-      });
-    } else {
-      usedCodesRef.current = new Set(INITIAL_SELECTED_FOUR.map((p) => p.code));
-      triedIdsRef.current = new Set(INITIAL_SELECTED_FOUR.map((p) => p.id));
-      initial = INITIAL_SELECTED_FOUR.map((p) => ({
-        ...p,
-        confirmed: false,
-        isChampion: false,
-      }));
+    } catch {
+      setConnecting(false);
+      setConnected(false);
+      setStreamError('Sunucuya bağlanılamadı.');
     }
-
-    setSelectedPlayers(initial);
-    onTablePlayersChange?.(
-      initial.map((p, seatIndex) => ({
-        id: p.id,
-        seatIndex,
-        name: p.name,
-        avatarUrl: p.avatarUrl ?? '',
-      }))
-    );
-    setSelectedMode(true);
-    setCountdown(CODE_COUNTDOWN_SECONDS);
-    setStatusNote(null);
-    speakAuto('Elli dokuz saniyeniz var. Profilimden linki tıklayarak çıkan kodu TikTok yayınından yoruma yazınız, yoksa oyuna alınamayacaksınız.');
   };
 
-  useEffect(() => {
-    const unlock = () => { try { window.speechSynthesis?.resume(); } catch {} };
-    window.addEventListener('pointerdown', unlock);
-    return () => window.removeEventListener('pointerdown', unlock);
-  }, []);
-
-  useEffect(() => {
-    if (selectedMode) return;
-    setRaceCountdown(59);
-    const interval = window.setInterval(() => {
-      setRaceCountdown((prev) => {
-        if (prev <= 1) { window.clearInterval(interval); window.setTimeout(() => handleSelectTopFour(), 0); return 0; }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(interval);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedMode]);
-
-  const oyunBasliyorRef = useRef(false);
-  useEffect(() => {
-    if (oyunBasliyorRef.current) return;
-    oyunBasliyorRef.current = true;
-    speakAuto('Oyun başlıyor.');
-  }, []);
-
-  const handleToggleConfirmed = (index: number) => {
-    playTileClickSound();
-    setSelectedPlayers((prev) =>
-      prev.map((p, idx) =>
-        idx === index && !p.isChampion ? { ...p, confirmed: !p.confirmed } : p
-      )
-    );
+  const handleDisconnectStream = async () => {
+    unlockAudioAndSpeech();
+    try {
+      await fetch('/api/tiktok/disconnect', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    setConnected(false);
+    setConnecting(false);
+    setStreamError(null);
   };
 
-  const handleEveryoneArrived = () => {
-    playTileClickSound();
-    onEnterWaiting();
+  const handleResetBroadcastRound = async () => {
+    unlockAudioAndSpeech();
+    try {
+      await fetch('/api/tiktok/reset-seats', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    prevSeatedIdsRef.current = new Set();
+    prevSeatedSignatureRef.current = '';
+    initialSelectionSpokenRef.current = false;
+    countdownStartedRef.current = false;
+    lastReplacementIdRef.current = null;
+    setSeatedPlayers([]);
+    setLikeLeaderboard([]);
+    setVoteLeaderboard([]);
+    onSeatedSyncRef.current([]);
+    setIsCountdownSequence(false);
+    setCountdown(null);
+    setShowLiveGame(false);
+    issueFreshCodeQuietly();
   };
+
+  const recentBubbles = streamEvents.slice(-3);
+  const visibleSeats = BROADCAST_SEATS.slice(
+    0,
+    Math.max(1, Math.min(4, settings.selectedPlayerCount))
+  );
+
+  // Build "EN ÇOK OY" rows for the 4 seated players
+  const voteRows: VoteLeaderboardItem[] =
+    voteLeaderboard.length > 0
+      ? voteLeaderboard
+      : seatedPlayers
+          .map((p) => ({
+            seatId: p.seatId,
+            key: p.key || p.seatId,
+            name: p.name,
+            avatarUrl: p.avatarUrl,
+            votes: p.votes || 0,
+          }))
+          .sort((a, b) => b.votes - a.votes);
+
+  const highestVote = voteRows.length > 0 ? voteRows[0].votes : 0;
+  const topVoteLeader = voteRows.length > 0 ? voteRows[0] : null;
+  const topLikers = likeLeaderboard.slice(0, 4);
 
   return (
     <section
       aria-label="Yayın Ekranı"
-      className="relative flex-1 flex flex-col items-center justify-between px-1.5 pt-1.5 pb-4 select-none animate-soft-pop"
+      className="flex-1 flex flex-col justify-between px-1.5 pt-1 pb-3 select-none animate-soft-pop"
     >
-      <div className="absolute left-1 top-16 z-30 w-[128px] rounded-2xl bg-black/35 backdrop-blur-sm border border-white/15 px-2 py-1.5">
-        <div className="font-display text-[10px] font-extrabold tracking-wide text-amber-200 mb-1">EN ÇOK OY</div>
-        {[...likeList].map((e) => ({ name: e.name, avatarUrl: e.avatarUrl, votes: comments.filter((c) => c.text.toLocaleLowerCase('tr-TR').includes(e.name.split('_')[0].toLocaleLowerCase('tr-TR'))).length })).sort((a, b) => b.votes - a.votes).slice(0, 4).map((e, i) => (
-          <div key={e.name} className="flex items-center gap-1 py-[2px] text-[10px] font-bold text-white/90">
-            <span className="w-3.5 h-3.5 rounded-full bg-amber-300 text-[#261202] text-[8px] font-extrabold flex items-center justify-center shrink-0">{i + 1}</span>
-            {<img src={e.avatarUrl || fallbackAvatar(e.name)} alt={e.name} className="w-4 h-4 rounded-full object-cover shrink-0" />}
-            <span className="flex-1 whitespace-nowrap overflow-hidden">{e.name}</span>
-            <span className="text-yellow-200 tabular-nums">{e.votes}</span>
-          </div>
-        ))}
-        <div className="mt-1 text-[8.5px] font-bold text-white/60">Oy için yoruma ismi yaz</div>
-      </div>
+      {/* TIKTOK LIVE CONNECTION BAR (Owner only) */}
+      <div className="mx-1 rounded-2xl bg-black/68 backdrop-blur-md border border-amber-400/55 px-2.5 py-2 shadow-[0_8px_20px_rgba(0,0,0,0.65)]">
+        <form
+          onSubmit={handleConnectStream}
+          className="flex items-center gap-1.5"
+        >
+          <input
+            type="text"
+            value={usernameInput}
+            onChange={(e) => {
+              setUsernameInput(e.target.value);
+              if (streamError) setStreamError(null);
+            }}
+            placeholder="TikTok kullanıcı adı (@...)"
+            aria-label="TikTok kullanıcı adı"
+            className="flex-1 min-w-0 h-[34px] rounded-xl bg-black/80 border border-amber-300/50 px-2.5 text-[12px] font-bold text-white placeholder:text-amber-100/45 focus:outline-none focus:border-amber-300"
+          />
+          {connected ? (
+            <button
+              type="button"
+              onClick={handleDisconnectStream}
+              className="shrink-0 h-[34px] rounded-xl bg-emerald-500/25 border border-emerald-400/80 px-2.5 text-[11px] font-extrabold text-emerald-200 flex items-center gap-1 cursor-pointer hover:bg-emerald-500/35"
+            >
+              <Wifi className="w-3.5 h-3.5 text-emerald-300" />
+              <span>Bağlandı</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={connecting}
+              className="shrink-0 h-[34px] rounded-xl bg-gradient-to-b from-yellow-300 via-amber-400 to-amber-500 text-[#221102] border border-yellow-100 px-3 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer hover:brightness-110 active:scale-95 disabled:opacity-60"
+            >
+              <Radio className="w-3.5 h-3.5 shrink-0" />
+              <span>{connecting ? 'Bağlanıyor...' : 'Yayına Bağlan'}</span>
+            </button>
+          )}
+        </form>
 
-      {/* Top Banner: "Beğeni at, masaya otur!" */}
-      <div className="w-full flex flex-col items-center gap-1 shrink-0">
-        <div className="inline-flex items-center gap-1.5 rounded-full bg-black/62 backdrop-blur-sm border border-amber-300/75 px-3.5 py-1 shadow-[0_4px_14px_rgba(0,0,0,0.65)]">
-          <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-500 animate-pulse" />
-          <span className="font-display text-[13px] font-extrabold text-amber-200 tracking-wide">
-            Beğeni at, masaya otur!
-          </span>
-          <Crown className="w-2.5 h-2.5 text-amber-300 fill-amber-400" />
-        </div>
-
-        {/* When Top 4 selected, show prominent continuous 59s countdown */}
-        {selectedMode && (
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#7f0e1c] via-[#a31424] to-[#7f0e1c] border border-amber-300/85 px-3 py-[3px] shadow-[0_0_16px_rgba(250,204,21,0.45)] animate-soft-pop">
-            <Timer className="w-3.5 h-3.5 text-yellow-200" />
-            <span className="font-display text-[12px] font-extrabold text-white tabular-nums">
-              Kodunu yoruma yaz: {countdown} sn
+        {connected && connectedUsername && (
+          <div className="mt-1 flex items-center justify-between text-[10.5px] font-bold text-emerald-300 px-0.5">
+            <span className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              Bağlandı · @{connectedUsername}
+            </span>
+            <span className="text-amber-200/80 tabular-nums">
+              {seatedPlayers.filter((p) => p.verified).length}/
+              {settings.selectedPlayerCount} Hazır
             </span>
           </div>
         )}
+
+        {streamError && (
+          <div className="mt-1 flex items-center gap-1 text-[10.5px] font-bold text-rose-300 px-0.5">
+            <WifiOff className="w-3 h-3 shrink-0" />
+            <span>{streamError}</span>
+          </div>
+        )}
       </div>
 
-      {/* SAME FULL-WIDTH RED OVAL TABLE WITH GOLD RIM & PEDESTAL */}
-      <div
-        className={`relative w-full pb-10 shrink-0 ${
-          'my-auto pt-7'
-        }`}
-      >
-        {/* Pedestal floor reflection */}
+      {/* ALIGNED TOP-LEFT "EN ÇOK OY" & TOP-RIGHT "BEĞENİ SIRALAMASI" */}
+      <div className="mx-1 mt-1.5 grid grid-cols-2 gap-2 items-start">
+        {/* TOP-LEFT: EN ÇOK OY (4 Seated Players' Live Vote Counts) */}
         <div
-          aria-hidden="true"
-          className="pointer-events-none absolute bottom-[4px] left-1/2 -translate-x-1/2 w-[72%] h-[28px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(251,191,36,0.34)_0%,transparent_72%)] blur-[3px] z-0"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute bottom-[22px] left-1/2 -translate-x-1/2 w-[88%] h-[34px] rounded-b-[999px] bg-gradient-to-b from-[#7a4e09] via-[#3a2104] to-[#120801] border-x-2 border-b-2 border-amber-400/75 shadow-[0_14px_26px_rgba(0,0,0,0.86)] z-0"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute bottom-[10px] left-1/2 -translate-x-1/2 w-[42%] h-[18px] rounded-b-xl bg-gradient-to-b from-[#553306] via-[#261402] to-[#0f0701] border-x border-b border-amber-400/60 z-0"
-        />
-
-        <div className="oval-gold-rim relative z-10 w-full h-[184px] sm:h-[196px] rounded-[999px] p-[10px]">
-          <div className="oval-red-felt relative w-full h-full rounded-[999px] border border-amber-200/70 flex flex-col items-center justify-center px-10 overflow-hidden">
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-[6px] rounded-[999px] border border-amber-300/48"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-[10px] rounded-[999px] border border-dashed border-amber-200/26"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_58%_40%_at_50%_18%,rgba(255,232,216,0.22),transparent_68%)]"
-            />
-
-            {!selectedMode ? (
-              <div className="relative z-10 text-center">
-                <Sparkles className="w-5 h-5 text-amber-300 mx-auto mb-1 drop-shadow-[0_0_8px_rgba(250,204,21,0.85)]" />
-                <p className="gold-title-glow font-display text-[15px] sm:text-[17px] font-extrabold leading-tight">
-                  İlk 4e gir, masaya otur!
-                </p>
-                {keptWinnerName && (
-                  <p className="mt-1 inline-flex items-center gap-1 rounded-full bg-black/60 border border-amber-300/75 px-2.5 py-[2px] text-[10.5px] font-bold text-amber-200">
-                    <Crown className="w-3 h-3 text-amber-300 fill-amber-400" />
-                    <span>{keptWinnerName} yerini korudu</span>
-                  </p>
-                )}
-              </div>
-            ) : (
-              <div className="relative z-10 text-center">
-                <p className="font-display text-[10.5px] font-extrabold tracking-widest uppercase text-amber-200/90">
-                  {statusNote ? 'Yeni Oyuncu Seçildi' : 'İlk 4 Seçildi'}
-                </p>
-                <p className="gold-title-glow font-display text-[36px] font-extrabold leading-none tabular-nums mt-0.5">
-                  {countdown}
-                </p>
-                {statusNote && (
-                  <p className="mt-1 text-[9.5px] font-bold text-yellow-200 leading-tight max-w-[175px]">
-                    {statusNote}
-                  </p>
-                )}
-              </div>
-            )}
+          aria-label="En Çok Oy Sıralaması"
+          className="rounded-xl bg-black/62 backdrop-blur-md border border-amber-300/45 px-2 py-1.5 shadow-md"
+        >
+          <div className="flex items-center justify-between border-b border-amber-300/25 pb-0.5 mb-1">
+            <span className="text-[10px] font-extrabold tracking-wide text-amber-300">
+              EN ÇOK OY
+            </span>
+            <Crown className="w-3 h-3 text-amber-300 shrink-0" />
           </div>
+          {voteRows.length === 0 ? (
+            <p className="text-[10px] font-semibold text-white/55 py-1">
+              Oyuncular bekleniyor
+            </p>
+          ) : (
+            <ul className="space-y-0.5">
+              {voteRows.slice(0, 4).map((row) => {
+                const isTopGold = highestVote > 0 && row.votes === highestVote;
+                return (
+                  <li
+                    key={row.seatId}
+                    className={`flex items-center justify-between gap-1 rounded px-1.5 py-[1.5px] text-[10.5px] leading-tight transition-all ${
+                      isTopGold
+                        ? 'bg-amber-400/25 border border-amber-300/85 text-yellow-200 font-extrabold shadow-[0_0_12px_rgba(250,204,21,0.55)]'
+                        : 'text-white/90 font-semibold'
+                    }`}
+                  >
+                    <span className="truncate">{row.name}</span>
+                    <span
+                      className={`shrink-0 tabular-nums font-extrabold ${
+                        isTopGold ? 'text-yellow-300' : 'text-amber-200/85'
+                      }`}
+                    >
+                      {row.votes}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
 
-        {/* Before selection: if a winner kept their seat, show ONLY the winner seated & 3 empty seats */}
-        {!selectedMode && keptWinnerName && (
-          <>
-            <div className="absolute -bottom-[24px] left-1/2 -translate-x-1/2 z-30 flex flex-col items-center">
-              <Crown className="w-4 h-4 text-amber-300 fill-amber-400 -mb-1 z-30" />
-              <div className="w-[56px] h-[56px] rounded-full p-[3px] bg-gradient-to-br from-yellow-200 via-amber-400 to-orange-600 shadow-[0_0_24px_rgba(251,191,36,0.9)]">
-                <div className="relative w-full h-full rounded-full overflow-hidden bg-[#2b1242] border border-white/60 flex items-center justify-center">
-                  <span className="font-display text-[20px] font-extrabold text-amber-200 select-none">
-                    {keptWinnerName.charAt(0).toUpperCase()}
+        {/* TOP-RIGHT: BEĞENİ SIRALAMASI */}
+        <div
+          aria-label="Beğeni Sıralaması"
+          className="rounded-xl bg-black/62 backdrop-blur-md border border-rose-300/45 px-2 py-1.5 shadow-md"
+        >
+          <div className="flex items-center justify-between border-b border-rose-300/25 pb-0.5 mb-1">
+            <span className="text-[10px] font-extrabold tracking-wide text-rose-200">
+              BEĞENİ
+            </span>
+            <Heart className="w-3 h-3 text-rose-400 fill-rose-400 shrink-0" />
+          </div>
+          {topLikers.length === 0 ? (
+            <p className="text-[10px] font-semibold text-white/55 py-1">
+              Beğeni bekleniyor
+            </p>
+          ) : (
+            <ul className="space-y-0.5">
+              {topLikers.map((liker, idx) => (
+                <li
+                  key={liker.key}
+                  className="flex items-center justify-between gap-1 px-1 py-[1.5px] text-[10.5px] leading-tight text-white/90 font-semibold"
+                >
+                  <span className="truncate">
+                    {idx + 1}. {liker.name}
                   </span>
-                  {keptWinnerAvatarUrl && (
-                    <img
-                      src={keptWinnerAvatarUrl}
-                      alt={keptWinnerName}
-                      loading="eager"
-                      className="absolute inset-0 w-full h-full object-cover object-center block"
-                    />
-                  )}
-                </div>
-              </div>
-              <span className="mt-0.5 rounded-full bg-black/90 border border-amber-300 px-2.5 py-[1px] text-[10px] font-extrabold text-amber-200 whitespace-nowrap">
-                {keptWinnerName} · Şampiyon
+                  <span className="shrink-0 tabular-nums font-extrabold text-rose-300">
+                    ♥{liker.likes}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      {/* COMPACT STREAM BUBBLES (Comments, Likes, Gifts) */}
+      <div
+        aria-label="Canlı Yayın Balonları"
+        className="mx-1 mt-1 min-h-[38px] max-h-[58px] overflow-hidden flex flex-col justify-end gap-1 pointer-events-none"
+      >
+        {recentBubbles.map((ev) => {
+          const isLike = ev.type === 'like';
+          const isGift = ev.type === 'gift';
+          return (
+            <div
+              key={ev.id}
+              className={`inline-flex self-start max-w-full items-center gap-1.5 rounded-full backdrop-blur-md px-2.5 py-0.5 border shadow-md animate-soft-pop ${
+                isGift
+                  ? 'bg-amber-950/75 border-amber-300/80 text-yellow-100'
+                  : isLike
+                  ? 'bg-rose-950/70 border-rose-300/75 text-rose-100'
+                  : 'bg-black/62 border-white/25 text-white'
+              }`}
+            >
+              {isGift ? (
+                <Gift className="w-3 h-3 text-amber-300 shrink-0" />
+              ) : isLike ? (
+                <Heart className="w-3 h-3 text-rose-400 fill-rose-400 shrink-0" />
+              ) : (
+                <MessageCircle className="w-3 h-3 text-sky-300 shrink-0" />
+              )}
+              <span className="text-[10.5px] font-extrabold text-amber-200 shrink-0 truncate max-w-[100px]">
+                {ev.author}:
+              </span>
+              <span className="text-[10.5px] font-semibold truncate">
+                {ev.text}
               </span>
             </div>
-            {[
-              '-top-[18px] left-1/2 -translate-x-1/2',
-              'top-1/2 -translate-y-1/2 left-[2px]',
-              'top-1/2 -translate-y-1/2 right-[2px]',
-            ].map((pos, i) => (
-              <div
-                key={i}
-                className={`absolute ${pos} z-20 flex flex-col items-center`}
-              >
-                <div className="w-[46px] h-[46px] rounded-full border-2 border-dashed border-amber-300/60 bg-black/55 flex items-center justify-center">
-                  <Users className="w-4 h-4 text-amber-200/70" />
-                </div>
-                <span className="mt-0.5 rounded-full bg-black/78 border border-white/20 px-2 py-[1px] text-[9px] font-bold text-white/75">
-                  Boş
-                </span>
-              </div>
-            ))}
-          </>
-        )}
+          );
+        })}
+      </div>
 
-        {/* After "{typeof window!=='undefined' && new URLSearchParams(window.location.search).has('test') ? 'Test: İlk 4 Seç' : 'İlk 4 Seç'}": 4 player portraits, names & 4-digit codes around the table */}
-        {!selectedMode && !keptWinnerName &&
-          INITIAL_SELECTED_FOUR.map((player) => (
-            <div key={player.id} className={`absolute ${player.positionClass} z-40 flex flex-col items-center`}>
-              <div className={`w-[50px] h-[50px] rounded-full p-[2.5px] bg-gradient-to-br ${player.ringClass} shadow-[0_0_18px_rgba(250,204,21,0.55)]`}>
-                <div className="w-full h-full rounded-full overflow-hidden bg-zinc-900 border border-white/60">
-                  <img src={player.avatarUrl || fallbackAvatar(player.name)} alt={player.name} loading="eager" className="w-full h-full object-cover object-center block" />
-                </div>
-              </div>
-              <span className="mt-0.5 px-2 py-[1px] rounded-full bg-black/70 border border-amber-300/60 text-[10px] font-extrabold text-amber-100 whitespace-nowrap">{player.name}</span>
-            </div>
-          ))}
+      {/* MAIN BROADCAST STAGE: WINNER SHOWCASE OR OVAL TABLE OR LIVE GAME TABLE */}
+      {winner ? (
+        <div className="my-auto mx-2 rounded-3xl bg-gradient-to-b from-[#2f1152]/95 to-[#140724]/95 border-2 border-amber-300 p-5 text-center shadow-[0_0_44px_rgba(250,204,21,0.48)] animate-soft-pop">
+          <Trophy className="w-10 h-10 text-amber-300 mx-auto drop-shadow-[0_0_16px_rgba(250,204,21,0.95)]" />
+          <p className="mt-1 text-[11px] font-extrabold uppercase tracking-[0.2em] text-amber-200">
+            EN ÇOK OY BİRİNCİSİ
+          </p>
+          {(() => {
+            const spotlightName = topVoteLeader?.name || winner.name;
+            const spotlightAvatar =
+              topVoteLeader?.avatarUrl || winner.avatarUrl;
+            const spotlightVotes = topVoteLeader?.votes ?? 0;
 
-        {selectedMode &&
-          selectedPlayers.map((player, index) => (
-            <button
-              key={player.id}
-              type="button"
-              onClick={() => handleToggleConfirmed(index)}
-              aria-label={`${player.name} kod onay`}
-              className={`absolute ${player.positionClass} z-40 flex flex-col items-center animate-soft-pop cursor-pointer focus:outline-none`}
-            >
-              <div className="relative">
-                <div
-                  className={`w-[50px] h-[50px] rounded-full p-[2.5px] bg-gradient-to-br ${player.ringClass} ${
-                    player.confirmed
-                      ? 'shadow-[0_0_20px_rgba(74,222,128,0.9)]'
-                      : 'shadow-[0_0_18px_rgba(250,204,21,0.55)]'
-                  }`}
-                >
-                  <div className="w-full h-full rounded-full overflow-hidden bg-zinc-900 border border-white/60 flex items-center justify-center">
-                    {player.avatarUrl ? (
+            return (
+              <>
+                <div className="mt-3 mx-auto w-[96px] h-[96px] rounded-full p-[3px] bg-gradient-to-br from-yellow-200 via-amber-400 to-orange-600 shadow-[0_0_32px_rgba(251,191,36,0.9)]">
+                  <div className="relative w-full h-full rounded-full overflow-hidden bg-[#2b1242] border-2 border-white/80 flex items-center justify-center">
+                    <span className="font-display text-[36px] font-extrabold text-amber-200 select-none">
+                      {spotlightName.charAt(0).toUpperCase()}
+                    </span>
+                    {spotlightAvatar && (
                       <img
-                        src={player.avatarUrl}
-                        alt={player.name}
-                        loading="eager"
-                        className="w-full h-full object-cover object-center block"
+                        src={spotlightAvatar}
+                        alt={spotlightName}
+                        className="absolute inset-0 w-full h-full object-cover object-center"
                       />
-                    ) : (
-                      <span className="font-display text-[20px] font-extrabold text-amber-200">
-                        {player.name.charAt(0).toUpperCase()}
-                      </span>
                     )}
                   </div>
                 </div>
-                {player.confirmed && (
-                  <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-emerald-500 border border-white flex items-center justify-center shadow">
-                    <Check className="w-2.5 h-2.5 text-white" strokeWidth={3} />
-                  </span>
-                )}
-              </div>
-              <div
-                className={`mt-0.5 rounded-lg border px-2 py-[1px] text-center shadow-[0_3px_10px_rgba(0,0,0,0.75)] ${
-                  player.confirmed
-                    ? 'bg-emerald-950/95 border-emerald-300'
-                    : 'bg-[#6e0916]/95 border-amber-300'
-                }`}
-              >
-                <div className="text-[9px] font-extrabold text-white leading-tight whitespace-nowrap">
-                  {player.name}
+                <h2 className="gold-title-glow mt-3 font-display text-[30px] font-extrabold leading-tight">
+                  {spotlightName}
+                </h2>
+                <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 border border-amber-300/80 px-4 py-1 text-[13px] font-extrabold text-yellow-200">
+                  <Crown className="w-4 h-4 text-amber-300" />
+                  <span>{spotlightVotes} Oy ile 1. Oldu</span>
                 </div>
-                {player.isChampion ? (
-                  <div className="font-display text-[9px] font-extrabold text-amber-200 leading-none tracking-wide">
-                    Şampiyon
-                  </div>
-                ) : (
-                  <div className="font-display text-[11px] font-extrabold text-yellow-200 leading-none tracking-widest tabular-nums">
-                    {player.code}
-                  </div>
-                )}
-              </div>
-            </button>
-          ))}
-      </div>
-
-      {/* Flowing Like Race Box — Top 4 glow in gold */}
-      <div className="absolute right-1 top-16 z-30 w-[116px] rounded-xl bg-black/45 backdrop-blur-md border border-amber-400/55 px-1 py-1 shadow-[0_10px_24px_rgba(0,0,0,0.65)]">
-        <div className="flex items-center justify-between mb-1.5">
-          <span className="inline-flex items-center gap-1 font-display text-[9px] font-extrabold text-amber-200">
-            <Crown className="w-2.5 h-2.5 text-amber-300 fill-amber-400" />
-            <span>Beğeni Yarışı</span>
-          </span>
-          <span className="text-[8px] font-bold text-rose-300">{'CANLI'}</span>
+                <p className="mt-2.5 text-[12px] font-bold text-amber-100/85">
+                  Masa Kazananı: {winner.name}
+                </p>
+              </>
+            );
+          })()}
         </div>
-        <div className="grid grid-cols-1 gap-0.5">
-          {likeList.slice(0, 6).map((entry, idx) => {
-            const isTopFour = idx < 4;
+      ) : !showLiveGame ? (
+        <div className="relative w-full my-auto pt-9 pb-14">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-[10px] left-1/2 -translate-x-1/2 w-[78%] h-[36px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(251,191,36,0.42)_0%,rgba(234,179,8,0.18)_42%,transparent_75%)] blur-[4px] z-0"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-[2px] left-1/2 -translate-x-1/2 w-[54%] h-[20px] rounded-[999px] bg-gradient-to-b from-[#fff2b2] via-[#cc9220] to-[#4f2f03] border border-amber-200/80 shadow-[0_8px_22px_rgba(0,0,0,0.88),0_0_24px_rgba(251,191,36,0.42)] z-0"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-[14px] left-1/2 -translate-x-1/2 w-[52px] h-[36px] rounded-b-lg bg-gradient-to-r from-[#593504] via-[#ffe891] to-[#6a4105] border-x border-amber-200/65 shadow-[inset_0_-8px_12px_rgba(52,26,2,0.75)] z-0"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-[38px] left-1/2 -translate-x-1/2 w-[88%] h-[34px] rounded-b-[999px] bg-gradient-to-b from-[#8f5e0c] via-[#4a2b04] to-[#1a0d01] border-x-2 border-b-2 border-amber-300/75 shadow-[0_14px_26px_rgba(0,0,0,0.86),inset_0_3px_10px_rgba(255,226,140,0.28)] z-0"
+          />
+
+          {SPARKLE_SPOTS.map((s, idx) => (
+            <Sparkles
+              key={idx}
+              aria-hidden="true"
+              className={`pointer-events-none absolute z-20 text-amber-200 drop-shadow-[0_0_8px_rgba(253,224,71,0.95)] table-sparkle ${s.size}`}
+              style={
+                {
+                  top: s.top,
+                  left: s.left,
+                  right: s.right,
+                  bottom: s.bottom,
+                  '--sdur': s.dur,
+                  '--sdelay': s.delay,
+                } as React.CSSProperties
+              }
+            />
+          ))}
+
+          {/* BIG GLOSSY RED OVAL TABLE WITH GLOWING GOLD RIM */}
+          <div className="oval-gold-rim relative z-10 w-full h-[218px] sm:h-[230px] rounded-[999px] p-[11px] shadow-[0_0_56px_rgba(251,191,36,0.44),0_22px_40px_rgba(0,0,0,0.85)]">
+            <div className="oval-red-felt relative w-full h-full rounded-[999px] border border-amber-200/75 flex items-center justify-center px-10 overflow-hidden">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-[6px] rounded-[999px] border border-amber-300/55"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-[10px] rounded-[999px] border border-dashed border-amber-200/32"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-[12%] top-[4%] h-[42%] rounded-full bg-gradient-to-b from-white/20 via-rose-200/10 to-transparent blur-[2px]"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute left-[24px] top-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 bg-amber-300/65 shadow-[0_0_10px_rgba(251,191,36,0.7)]"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-[24px] top-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 bg-amber-300/65 shadow-[0_0_10px_rgba(251,191,36,0.7)]"
+              />
+
+              {countdown !== null ? (
+                <span
+                  key={countdown}
+                  className="relative z-10 gold-title-glow font-display text-[96px] font-extrabold leading-none tabular-nums animate-soft-pop"
+                >
+                  {countdown}
+                </span>
+              ) : (
+                <div className="relative z-10 flex flex-col items-center justify-center rounded-2xl bg-black/52 backdrop-blur-[3px] border border-amber-300/70 px-5 py-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.65)]">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-200/85">
+                    Canlı Yayın Kodu
+                  </span>
+                  <span className="gold-title-glow font-display text-[44px] sm:text-[48px] font-extrabold tracking-[0.16em] leading-none tabular-nums my-0.5">
+                    {activeCode}
+                  </span>
+                  <div
+                    className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 border text-[13px] font-extrabold tabular-nums ${
+                      secondsLeft <= 10
+                        ? 'bg-rose-950/90 border-rose-400 text-rose-300 animate-pulse'
+                        : 'bg-black/75 border-amber-300/75 text-yellow-200'
+                    }`}
+                  >
+                    <span>Süre: {secondsLeft} sn</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* LUXURY ARMCHAIR SEATS FOR TOP LIKERS */}
+          {visibleSeats.map((seat) => {
+            const occupant = seatedPlayers.find((p) => p.seatId === seat.id);
+            const isSeated = Boolean(occupant);
+            const isFlashing = flashSeats[seat.id];
+
             return (
               <div
-                key={entry.id}
-                className={`flex items-center justify-between gap-0.5 rounded-md px-1 py-0.5 text-[8.5px] transition-all ${
-                  isTopFour
-                    ? 'bg-gradient-to-r from-amber-500/28 via-yellow-400/22 to-amber-500/18 border border-amber-300/80 shadow-[0_0_12px_rgba(251,191,36,0.28)]'
-                    : 'bg-white/6 border border-white/12'
-                }`}
+                key={seat.id}
+                className={`absolute ${seat.positionClass} z-30 flex flex-col items-center`}
               >
-                <div className="flex items-center gap-1 min-w-0">
-                  <span
-                    className={`w-3 h-3 rounded-full text-[7px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${
-                      isTopFour
-                        ? 'bg-amber-300 text-[#261202]'
-                        : 'bg-white/18 text-white/85'
-                    }`}
-                  >
-                    {idx + 1}
-                  </span>
-                  {<img src={entry.avatarUrl || fallbackAvatar(entry.name)} alt={entry.name} className="w-4 h-4 rounded-full object-cover border border-amber-200/80 shrink-0" />}
-                  <span
-                    className={`font-bold whitespace-nowrap ${
-                      isTopFour ? 'text-amber-100' : 'text-white/85'
-                    }`}
-                  >
-                    {entry.name}
-                  </span>
-                </div>
-                <span
-                  className={`inline-flex items-center gap-0.5 tabular-nums font-extrabold shrink-0 ${
-                    isTopFour ? 'text-yellow-200' : 'text-rose-200/80'
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute -inset-x-[8px] -top-[6px] bottom-[16px] rounded-t-[26px] rounded-b-[16px] bg-gradient-to-b ${seat.chairBg} border ${seat.chairBorder} shadow-[0_8px_18px_rgba(0,0,0,0.72)] -z-10 ${
+                    isSeated ? 'opacity-100' : 'opacity-65'
                   }`}
+                />
+
+                {isSeated && seat.crowned && (
+                  <Crown
+                    className="w-5 h-5 text-amber-300 fill-amber-400 drop-shadow-[0_2px_8px_rgba(250,204,21,0.95)] -mb-1.5 z-30"
+                    strokeWidth={2.2}
+                  />
+                )}
+
+                <div className="relative flex items-center justify-center">
+                  {isFlashing && (
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute inset-0 rounded-full border-[3px] ${seat.burstColor} seat-arrive-burst z-40`}
+                    />
+                  )}
+
+                  {occupant ? (
+                    <div
+                      className={`${seat.sizeClass} rounded-full p-[3px] bg-gradient-to-br ${
+                        occupant.verified
+                          ? 'from-emerald-200 via-emerald-400 to-green-600 shadow-[0_0_26px_rgba(52,211,153,0.95)]'
+                          : `${seat.ringGradient} ${seat.ringGlow}`
+                      } animate-soft-pop`}
+                    >
+                      <div className="relative w-full h-full rounded-full overflow-hidden bg-[#2b1242] border border-white/65 flex items-center justify-center">
+                        <span className="font-display text-[20px] font-extrabold text-amber-200 select-none">
+                          {occupant.name.charAt(0).toUpperCase()}
+                        </span>
+                        {occupant.avatarUrl && (
+                          <img
+                            src={occupant.avatarUrl}
+                            alt={occupant.name}
+                            loading="eager"
+                            className="absolute inset-0 w-full h-full object-cover object-center block"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      className={`${seat.sizeClass} rounded-full border-2 border-dashed ${seat.chairBorder} bg-black/58 backdrop-blur-sm flex flex-col items-center justify-center shadow-[inset_0_2px_10px_rgba(0,0,0,0.8)]`}
+                    >
+                      <UserPlus className={`w-5 h-5 ${seat.emptyIconColor}`} />
+                    </div>
+                  )}
+
+                  {occupant?.verified && (
+                    <CheckCircle2 className="absolute -bottom-1 -right-1 w-5 h-5 text-emerald-300 fill-emerald-950 drop-shadow z-40" />
+                  )}
+                </div>
+
+                <span
+                  className={`mt-1 rounded-full bg-black/90 border ${
+                    occupant?.verified
+                      ? 'border-emerald-400 text-emerald-200'
+                      : isSeated
+                      ? `${seat.pillBorder} text-white`
+                      : 'border-white/25 text-amber-200/80'
+                  } px-3 py-[2px] text-[11px] font-extrabold leading-tight shadow-[0_4px_10px_rgba(0,0,0,0.8)] whitespace-nowrap flex items-center gap-1`}
                 >
-                  <Heart className="w-2 h-2 fill-current" />
-                  {formatLikes(entry.likes)}
+                  <span>{occupant ? occupant.name : 'Boş Masa'}</span>
+                  {occupant && typeof occupant.likes === 'number' && occupant.likes > 0 && (
+                    <span className="text-[9.5px] text-rose-300 tabular-nums">
+                      ♥{occupant.likes}
+                    </span>
+                  )}
                 </span>
               </div>
             );
           })}
         </div>
-      </div>
-
-      {(typeof window!=='undefined' && new URLSearchParams(window.location.search).has('test')) && (
-      <div className="w-full flex items-center gap-2 pt-2 shrink-0">
-        {!selectedMode ? (
-          <button
-            type="button"
-            onClick={handleSelectTopFour}
-            className="w-full min-h-[46px] rounded-xl bg-gradient-to-b from-yellow-300 via-amber-400 to-amber-500 hover:brightness-110 active:scale-[0.98] text-[#221102] border border-yellow-100 font-display text-[14.5px] font-extrabold tracking-wide shadow-[0_6px_18px_rgba(250,204,21,0.45),0_3px_0_#925e04] cursor-pointer transition-all"
-          >
-            {typeof window!=='undefined' && new URLSearchParams(window.location.search).has('test') ? 'Test: İlk 4 Seç' : 'İlk 4 Seç'}
-          </button>
-        ) : (
-          <>
+      ) : (
+        <div className="flex-1 flex flex-col justify-center">
+          <GameTable
+            players={players}
+            activeTurn={activeTurn}
+            indicatorTile={indicatorTile}
+            deckCount={deckCount}
+            myTileCount={myTileCount}
+            turnSecondsLeft={turnSecondsLeft}
+            eliminatedPlayers={eliminatedPlayers}
+            canDraw={canDraw}
+            onDrawTile={onDrawTile}
+            discards={discards}
+            canTakeFromZeynep={canTakeFromZeynep}
+            onTakeFromZeynep={onTakeFromZeynep}
+            discardBoxRef={discardBoxRef}
+            rackSlotRefs={rackSlotRefs}
+            onZeynepDragHover={onZeynepDragHover}
+            isDraggingTile={isDraggingTile}
+            isDragOverDiscard={isDragOverDiscard}
+          />
+          <div className="mt-3 flex justify-center">
             <button
               type="button"
-              onClick={handleSelectTopFour}
-              className="shrink-0 min-h-[46px] px-3 rounded-xl bg-black/62 hover:bg-black/80 active:scale-[0.98] border border-amber-300/75 text-amber-200 font-display text-[12px] font-extrabold cursor-pointer transition-all whitespace-nowrap"
+              onClick={handleResetBroadcastRound}
+              className="rounded-xl bg-black/75 hover:bg-amber-400/20 border border-amber-300/65 px-4 py-2 text-[12px] font-extrabold text-amber-200 flex items-center gap-1.5 cursor-pointer shadow-md"
             >
-              Tekrar Seç
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Yeni Yayına Hazırla</span>
             </button>
-            <button
-              type="button"
-              onClick={handleEveryoneArrived}
-              className="flex-1 min-h-[46px] rounded-xl bg-gradient-to-b from-yellow-300 via-amber-400 to-amber-500 hover:brightness-110 active:scale-[0.98] text-[#221102] border border-yellow-100 font-display text-[14.5px] font-extrabold tracking-wide shadow-[0_6px_18px_rgba(250,204,21,0.45),0_3px_0_#925e04] cursor-pointer transition-all"
-            >
-              Test: Herkes Geldi
-            </button>
-          </>
-        )}
-      </div>
+          </div>
+        </div>
       )}
     </section>
   );
