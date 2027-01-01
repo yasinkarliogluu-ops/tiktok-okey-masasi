@@ -35,20 +35,6 @@ interface SelectedCodePlayer {
 }
 
 const BASE_LIKE_RACE: LikeRaceEntry[] = LIKE_RACE_POOL;
-
-const speakWoman = (text: string) => {
-  try {
-    const synth = window.speechSynthesis;
-    if (!synth) return;
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18;
-    const tr = synth.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('tr'));
-    const female = tr.find((v) => /female|woman|kadın|filiz|emel|sevim|yelda/i.test(v.name)) || tr[0];
-    if (female) u.voice = female;
-    synth.resume(); synth.speak(u);
-  } catch {}
-};
-
 const fallbackAvatar = (name: string) => `https://i.pravatar.cc/80?u=${encodeURIComponent(name)}`;
 
 const INITIAL_SELECTED_FOUR: SelectedCodePlayer[] = [
@@ -222,10 +208,10 @@ export function BroadcastScreen({
       `${incomingNames.join(', ')} geldi (${unconfirmedIndices.length} yeni kod)`
     );
     playChimeSound();
-    speakTurkish('Sıradaki oyuncu, kodun ekranda, link profilde.', {
+    speakTurkish('Yeni oyun başladı. Elli dokuz saniyeniz var. Profilimden linki tıklayarak çıkan kodu TikTok yayınından yoruma yazınız, yoksa oyuna alınamayacaksınız.', {
       rate: 1.0,
       pitch: 1.18,
-      interrupt: true,
+      interrupt: false,
     });
   }, [onEnterWaiting, onTablePlayersChange]);
 
@@ -316,18 +302,13 @@ export function BroadcastScreen({
       }))
     );
     setSelectedMode(true);
-    speakWoman('Yeni oyun başladı. Elli dokuz saniyeniz var. Profilimden linki tıklayarak çıkan kodu TikTok yayınından yoruma yazınız, yoksa oyuna alınamayacaksınız.');
     setCountdown(CODE_COUNTDOWN_SECONDS);
     setStatusNote(null);
-    speakTurkish(
-      keptWinnerName
-        ? 'Yeni 3 oyuncu seçildi, kodlar ekranda, kazanan koltuğunu korudu.'
-        : 'Kodlar ekranda, link profilde, 59 saniyeniz var, kodunuzu yoruma yazın.',
-      {
+    speakTurkish('Yeni oyun başladı. Elli dokuz saniyeniz var. Profilimden linki tıklayarak çıkan kodu TikTok yayınından yoruma yazınız, yoksa oyuna alınamayacaksınız.', {
         rate: 1.0,
         pitch: 1.18,
-      }
-    );
+        interrupt: false,
+      });
   };
 
   useEffect(() => {
@@ -348,6 +329,10 @@ export function BroadcastScreen({
     return () => window.clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedMode]);
+
+  useEffect(() => {
+    try { window.speechSynthesis?.getVoices(); window.speechSynthesis?.resume(); } catch {}
+  }, []);
 
   const handleToggleConfirmed = (index: number) => {
     playTileClickSound();
