@@ -45,41 +45,47 @@ import {
 
 
 
+
 const voiceQueue: string[] = [];
 let voicePlaying = false;
+let voiceUnlocked = false;
 const playNextVoice = () => {
   if (voicePlaying) return;
   const text = voiceQueue.shift();
   if (!text) return;
   voicePlaying = true;
   let finished = false;
-  let retryTimer = 0;
-  const done = () => { if (finished) return; finished = true; window.clearTimeout(retryTimer); voicePlaying = false; playNextVoice(); };
-  const url = 'https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=tr&client=tw-ob&q=' + encodeURIComponent(text);
-  const audio = new Audio(url);
-  audio.onended = done;
-  const tryPlay = () => {
-    if (finished) return;
-    audio.play().then(() => {}).catch(() => {
-      window.clearTimeout(retryTimer);
-      retryTimer = window.setTimeout(tryPlay, 2000);
-    });
-  };
-  const unlock = () => { if (!finished && audio.paused) tryPlay(); };
-  window.addEventListener('pointerdown', unlock);
-  audio.onerror = () => {
-    window.removeEventListener('pointerdown', unlock);
+  let started = false;
+  const done = () => { if (finished) return; finished = true; voicePlaying = false; playNextVoice(); };
+  const speak = () => {
+    if (finished || started) return;
     try {
+      const synth = window.speechSynthesis;
       const u = new SpeechSynthesisUtterance(text);
       u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18;
-      u.onend = done; u.onerror = done;
-      window.speechSynthesis.resume(); window.speechSynthesis.speak(u);
-      retryTimer = window.setTimeout(done, 20000);
-    } catch { done(); }
+      const tr = synth.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('tr'));
+      const female = tr.find((v) => /female|woman|kadın|filiz|emel|sevim|yelda/i.test(v.name)) || tr[0];
+      if (female) u.voice = female;
+      u.onstart = () => { started = true; };
+      u.onend = done;
+      u.onerror = () => { if (!started) window.setTimeout(speak, 1500); else done(); };
+      synth.resume();
+      synth.speak(u);
+      window.setTimeout(() => {
+        if (!started && !finished) { try { synth.cancel(); } catch {} window.setTimeout(speak, 300); }
+      }, 4000);
+    } catch { window.setTimeout(speak, 1500); }
   };
-  tryPlay();
+  const unlock = () => { voiceUnlocked = true; speak(); };
+  window.addEventListener('pointerdown', unlock);
+  if (voiceUnlocked) speak();
+  else window.setTimeout(speak, 500);
 };
 const speakAuto = (text: string) => { voiceQueue.push(text); playNextVoice(); };
+if (typeof window !== 'undefined') {
+  window.addEventListener('pointerdown', () => { voiceUnlocked = true; try { window.speechSynthesis?.resume(); } catch {} }, { once: true });
+  try { window.speechSynthesis?.getVoices(); } catch {}
+}
 
 const TURN_DURATION_SECONDS = 30;
 const IS_TEST = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('test');
