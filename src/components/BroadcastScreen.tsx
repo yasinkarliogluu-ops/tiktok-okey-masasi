@@ -13,45 +13,37 @@ import {
 
 
 
+
 const voiceQueue: string[] = [];
 let voicePlaying = false;
 let voiceUnlocked = false;
 const playNextVoice = () => {
-  if (voicePlaying) return;
+  if (voicePlaying || !voiceUnlocked) return;
   const text = voiceQueue.shift();
   if (!text) return;
   voicePlaying = true;
   let finished = false;
-  let started = false;
   const done = () => { if (finished) return; finished = true; voicePlaying = false; playNextVoice(); };
-  const speak = () => {
-    if (finished || started) return;
-    try {
-      const synth = window.speechSynthesis;
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18;
-      const tr = synth.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('tr'));
-      const female = tr.find((v) => /female|woman|kadın|filiz|emel|sevim|yelda/i.test(v.name)) || tr[0];
-      if (female) u.voice = female;
-      u.onstart = () => { started = true; };
-      u.onend = done;
-      u.onerror = () => { if (!started) window.setTimeout(speak, 1500); else done(); };
-      synth.resume();
-      synth.speak(u);
-      window.setTimeout(() => {
-        if (!started && !finished) { try { synth.cancel(); } catch {} window.setTimeout(speak, 300); }
-      }, 4000);
-    } catch { window.setTimeout(speak, 1500); }
-  };
-  const unlock = () => { voiceUnlocked = true; speak(); };
-  window.addEventListener('pointerdown', unlock);
-  if (voiceUnlocked) speak();
-  else window.setTimeout(speak, 500);
+  try {
+    const synth = window.speechSynthesis;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18;
+    const tr = synth.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('tr'));
+    const female = tr.find((v) => /female|woman|kadın|filiz|emel|sevim|yelda/i.test(v.name)) || tr[0];
+    if (female) u.voice = female;
+    u.onend = done; u.onerror = done;
+    synth.resume(); synth.speak(u);
+    window.setTimeout(done, 30000);
+  } catch { done(); }
 };
 const speakAuto = (text: string) => { voiceQueue.push(text); playNextVoice(); };
 if (typeof window !== 'undefined') {
-  window.addEventListener('pointerdown', () => { voiceUnlocked = true; try { window.speechSynthesis?.resume(); } catch {} }, { once: true });
-  try { window.speechSynthesis?.getVoices(); } catch {}
+  window.addEventListener('pointerdown', () => {
+    if (voiceUnlocked) return;
+    voiceUnlocked = true;
+    try { window.speechSynthesis?.getVoices(); window.speechSynthesis?.resume(); } catch {}
+    playNextVoice();
+  });
 }
 
 const CODE_COUNTDOWN_SECONDS = 59;
