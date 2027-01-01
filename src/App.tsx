@@ -42,25 +42,36 @@ import {
 } from './utils/okeyLogic';
 
 
-const speakAuto = (text: string) => {
+
+const voiceQueue: string[] = [];
+let voicePlaying = false;
+const playNextVoice = () => {
+  if (voicePlaying) return;
+  const text = voiceQueue.shift();
+  if (!text) return;
+  voicePlaying = true;
+  const done = () => { voicePlaying = false; playNextVoice(); };
+  const url = 'https://translate.google.com/translate_tts?ie=UTF-8&tl=tr&client=tw-ob&q=' + encodeURIComponent(text);
+  const audio = new Audio(url);
+  audio.onended = done;
   let tries = 0;
-  const attempt = () => {
-    try {
-      const synth = window.speechSynthesis;
-      if (!synth) return;
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18;
-      const tr = synth.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('tr'));
-      const female = tr.find((v) => /female|woman|kadın|filiz|emel|sevim|yelda/i.test(v.name)) || tr[0];
-      if (female) u.voice = female;
-      let started = false;
-      u.onstart = () => { started = true; };
-      synth.resume(); synth.speak(u);
-      setTimeout(() => { if (!started && tries < 15) { tries += 1; try { synth.cancel(); } catch {} attempt(); } }, 2500);
-    } catch {}
+  const tryPlay = () => {
+    audio.play().then(() => {}).catch(() => {
+      tries += 1;
+      if (tries < 60) window.setTimeout(tryPlay, 1000);
+      else done();
+    });
   };
-  attempt();
+  audio.onerror = () => {
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18; u.onend = done; u.onerror = done;
+      window.speechSynthesis.resume(); window.speechSynthesis.speak(u);
+    } catch { done(); }
+  };
+  tryPlay();
 };
+const speakAuto = (text: string) => { voiceQueue.push(text); playNextVoice(); };
 
 const TURN_DURATION_SECONDS = 30;
 const IS_TEST = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('test');
@@ -449,11 +460,7 @@ export default function App() {
         setIsLinkCodeInComments(true);
       }
       if (!isCodeComment(text)) {
-        speakCommentTurkish(`${author}, ${text}`, {
-          rate: 1.0,
-          pitch: 1.18,
-          interrupt: false,
-        });
+        speakAuto(`${author}, ${text}`);
       }
     },
     []
@@ -901,11 +908,7 @@ export default function App() {
     ) {
       const playerName = playersRef.current[activeTurn].name;
       const okeySpokenRecently = Date.now() - lastOkeySpokenAtRef.current < 1500;
-      speakTurkish(formatTurnAnnouncement(playerName), {
-        rate: 1.0,
-        pitch: 1.18,
-        interrupt: false,
-      });
+      speakAuto(formatTurnAnnouncement(playerName));
     }
   }, [activeTurn, activeTab, gameEnded, eliminatedPlayers]);
 
