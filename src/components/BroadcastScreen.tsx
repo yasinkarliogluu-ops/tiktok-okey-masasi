@@ -8,6 +8,27 @@ import {
   LikeRaceCandidate,
 } from '../utils/okeyLogic';
 
+
+const speakAuto = (text: string) => {
+  let tries = 0;
+  const attempt = () => {
+    try {
+      const synth = window.speechSynthesis;
+      if (!synth) return;
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18;
+      const tr = synth.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('tr'));
+      const female = tr.find((v) => /female|woman|kadın|filiz|emel|sevim|yelda/i.test(v.name)) || tr[0];
+      if (female) u.voice = female;
+      let started = false;
+      u.onstart = () => { started = true; };
+      synth.resume(); synth.speak(u);
+      setTimeout(() => { if (!started && tries < 15) { tries += 1; try { synth.cancel(); } catch {} attempt(); } }, 2500);
+    } catch {}
+  };
+  attempt();
+};
+
 const CODE_COUNTDOWN_SECONDS = 59;
 
 interface BroadcastScreenProps {
@@ -208,11 +229,7 @@ export function BroadcastScreen({
       `${incomingNames.join(', ')} geldi (${unconfirmedIndices.length} yeni kod)`
     );
     playChimeSound();
-    speakTurkish('Yeni oyun başladı. Elli dokuz saniyeniz var. Profilimden linki tıklayarak çıkan kodu TikTok yayınından yoruma yazınız, yoksa oyuna alınamayacaksınız.', {
-      rate: 1.0,
-      pitch: 1.18,
-      interrupt: false,
-    });
+    speakAuto('Elli dokuz saniyeniz var. Profilimden linki tıklayarak çıkan kodu TikTok yayınından yoruma yazınız, yoksa oyuna alınamayacaksınız.');
   }, [onEnterWaiting, onTablePlayersChange]);
 
   // Continuous nonstop 59-second countdown on the code screen until all 4 are confirmed
@@ -304,11 +321,7 @@ export function BroadcastScreen({
     setSelectedMode(true);
     setCountdown(CODE_COUNTDOWN_SECONDS);
     setStatusNote(null);
-    speakTurkish('Yeni oyun başladı. Elli dokuz saniyeniz var. Profilimden linki tıklayarak çıkan kodu TikTok yayınından yoruma yazınız, yoksa oyuna alınamayacaksınız.', {
-        rate: 1.0,
-        pitch: 1.18,
-        interrupt: false,
-      });
+    speakAuto('Elli dokuz saniyeniz var. Profilimden linki tıklayarak çıkan kodu TikTok yayınından yoruma yazınız, yoksa oyuna alınamayacaksınız.');
   };
 
   useEffect(() => {
@@ -330,8 +343,11 @@ export function BroadcastScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedMode]);
 
+  const oyunBasliyorRef = useRef(false);
   useEffect(() => {
-    try { window.speechSynthesis?.getVoices(); window.speechSynthesis?.resume(); } catch {}
+    if (oyunBasliyorRef.current) return;
+    oyunBasliyorRef.current = true;
+    speakAuto('Oyun başlıyor.');
   }, []);
 
   const handleToggleConfirmed = (index: number) => {
