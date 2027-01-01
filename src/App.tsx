@@ -41,6 +41,27 @@ import {
   TURN_ORDER,
 } from './utils/okeyLogic';
 
+
+const speakAuto = (text: string) => {
+  let tries = 0;
+  const attempt = () => {
+    try {
+      const synth = window.speechSynthesis;
+      if (!synth) return;
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18;
+      const tr = synth.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('tr'));
+      const female = tr.find((v) => /female|woman|kadın|filiz|emel|sevim|yelda/i.test(v.name)) || tr[0];
+      if (female) u.voice = female;
+      let started = false;
+      u.onstart = () => { started = true; };
+      synth.resume(); synth.speak(u);
+      setTimeout(() => { if (!started && tries < 15) { tries += 1; try { synth.cancel(); } catch {} attempt(); } }, 2500);
+    } catch {}
+  };
+  attempt();
+};
+
 const TURN_DURATION_SECONDS = 30;
 const IS_TEST = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('test');
 
@@ -1268,7 +1289,7 @@ export default function App() {
             onCountdownFinish={() => {
               setKeptWinnerSeatId(null);
               resetHandState();
-              speakTurkish('Oyun başladı.', { rate: 1.0, pitch: 1.18, interrupt: false });
+              speakAuto('Yeni oyun başladı.');
               setActiveTab('oyun');
             }}
           />
