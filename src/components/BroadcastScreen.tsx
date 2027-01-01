@@ -10,6 +10,7 @@ import {
 
 
 
+
 const voiceQueue: string[] = [];
 let voicePlaying = false;
 const playNextVoice = () => {
@@ -17,24 +18,31 @@ const playNextVoice = () => {
   const text = voiceQueue.shift();
   if (!text) return;
   voicePlaying = true;
-  const done = () => { voicePlaying = false; playNextVoice(); };
-  const url = 'https://translate.google.com/translate_tts?ie=UTF-8&tl=tr&client=tw-ob&q=' + encodeURIComponent(text);
+  let finished = false;
+  const done = () => { if (finished) return; finished = true; voicePlaying = false; playNextVoice(); };
+  const url = 'https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=tr&client=tw-ob&q=' + encodeURIComponent(text);
   const audio = new Audio(url);
   audio.onended = done;
-  let tries = 0;
   const tryPlay = () => {
     audio.play().then(() => {}).catch(() => {
-      tries += 1;
-      if (tries < 60) window.setTimeout(tryPlay, 1000);
-      else done();
+      const unlock = () => { window.removeEventListener('pointerdown', unlock); tryPlay(); };
+      window.addEventListener('pointerdown', unlock);
+      window.setTimeout(tryPlay, 3000);
     });
   };
   audio.onerror = () => {
-    try {
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18; u.onend = done; u.onerror = done;
-      window.speechSynthesis.resume(); window.speechSynthesis.speak(u);
-    } catch { done(); }
+    const speak = () => {
+      try {
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = 'tr-TR'; u.rate = 1.0; u.pitch = 1.18;
+        let started = false;
+        u.onstart = () => { started = true; };
+        u.onend = done; u.onerror = () => { if (!started) window.setTimeout(speak, 2000); };
+        window.speechSynthesis.resume(); window.speechSynthesis.speak(u);
+        window.setTimeout(() => { if (!started && !finished) { try { window.speechSynthesis.cancel(); } catch {} speak(); } }, 3000);
+      } catch { window.setTimeout(speak, 2000); }
+    };
+    speak();
   };
   tryPlay();
 };
