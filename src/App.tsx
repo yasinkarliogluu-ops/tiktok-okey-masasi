@@ -431,6 +431,7 @@ export default function App() {
         speakCommentTurkish(`${author}, ${text}`, {
           rate: 1.0,
           pitch: 1.18,
+          interrupt: true,
         });
       }
     },
@@ -476,11 +477,6 @@ export default function App() {
       setFinishedWithOkey(usedOkeyToFinish);
       setWinner(winPlayer);
       playChimeSound();
-      speakTurkish(`Tebrikler, kazanan ${winPlayer.name}, yerini korudu.`, {
-        rate: 1.0,
-        pitch: 1.18,
-        interrupt: true,
-      });
     },
     [clearTurnTimers]
   );
@@ -490,11 +486,6 @@ export default function App() {
     setDrawCountdown(30);
     setIsDrawGame(true);
     playChimeSound();
-    speakTurkish('Oyunun kazananı olmadı.', {
-      rate: 1.0,
-      pitch: 1.18,
-      interrupt: true,
-    });
   }, [clearTurnTimers]);
 
   // Declare Gösterge (+10 points banner when a player holds the matching indicator copy on opening round)
@@ -506,11 +497,6 @@ export default function App() {
       setIndicatorDeclaredBy(name);
       playChimeSound();
       showTableBanner(`${name} gösterge yaptı! (+10 puan)`, 4200);
-      speakTurkish(`${name} gösterge yaptı!`, {
-        rate: 1.0,
-        pitch: 1.18,
-        interrupt: true,
-      });
     },
     [showTableBanner]
   );
@@ -571,11 +557,6 @@ export default function App() {
       if (activeTabRef.current === 'oyun') {
         lastOkeySpokenAtRef.current = Date.now();
         playChimeSound();
-        speakTurkish('Okey çıktı.', {
-          rate: 1.0,
-          pitch: 1.18,
-          interrupt: true,
-        });
       }
     } else {
       playTileClickSound();
@@ -631,11 +612,6 @@ export default function App() {
         if (activeTabRef.current === 'oyun') {
           lastOkeySpokenAtRef.current = Date.now();
           playChimeSound();
-          speakTurkish('Okey çıktı.', {
-            rate: 1.0,
-            pitch: 1.18,
-            interrupt: true,
-          });
         }
       } else {
         playTileClickSound();
@@ -719,11 +695,6 @@ export default function App() {
         if ((drawn.isOkey || drawn.isFakeOkey) && activeTabRef.current === 'oyun') {
           lastOkeySpokenAtRef.current = Date.now();
           playChimeSound();
-          speakTurkish('Okey çıktı.', {
-            rate: 1.0,
-            pitch: 1.18,
-            interrupt: false,
-          });
         }
       }
 
@@ -781,11 +752,6 @@ export default function App() {
       // Enforce draw-before-discard rule on manual discards (player must hold 15 tiles to discard)
       if (!isTimeoutAuto && currentCount < 15) {
         showTableBanner('Önce taş çekmelisin!');
-        speakTurkish('Önce taş çekmelisin.', {
-          rate: 1.0,
-          pitch: 1.18,
-          interrupt: true,
-        });
         return;
       }
 
@@ -868,11 +834,6 @@ export default function App() {
     // Invalid finish: do NOT end the game, keep tile in rack, alert visually & verbally
     playTileClickSound();
     showTableBanner('Bu el bitmez!', 3200);
-    speakTurkish('Bu el bitmez.', {
-      rate: 1.0,
-      pitch: 1.18,
-      interrupt: true,
-    });
   }, [gameEnded, executeDiscardFromSlot, declareWinner, showTableBanner]);
 
   const handleDiscardTile = useCallback(
@@ -935,11 +896,6 @@ export default function App() {
     const key = `${activeTurn}-${moveCount}`;
     if (turnSecondsLeft === 5 && lastFiveSpokenRef.current !== key) {
       lastFiveSpokenRef.current = key;
-      speakTurkish('Son 5 saniye.', {
-        rate: 1.05,
-        pitch: 1.18,
-        interrupt: true,
-      });
     }
   }, [
     activeTab,
@@ -975,10 +931,6 @@ export default function App() {
         setMissedByPlayer(nextMissed);
 
         const playerName = playersRef.current[activeTurn].name;
-        speakTurkish(`${playerName} oyundan atıldı.`, {
-          rate: 1.0,
-          pitch: 1.18,
-        });
         advanceToNextPlayer(activeTurn, nextEliminated);
       } else {
         // 1st timeout -> mark 1/2 and auto-draw (if needed) + auto-discard
