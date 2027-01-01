@@ -431,7 +431,7 @@ export default function App() {
         speakCommentTurkish(`${author}, ${text}`, {
           rate: 1.0,
           pitch: 1.18,
-          interrupt: true,
+          interrupt: false,
         });
       }
     },
@@ -883,7 +883,7 @@ export default function App() {
       speakTurkish(formatTurnAnnouncement(playerName), {
         rate: 1.0,
         pitch: 1.18,
-        interrupt: !okeySpokenRecently,
+        interrupt: false,
       });
     }
   }, [activeTurn, activeTab, gameEnded, eliminatedPlayers]);
@@ -1268,6 +1268,7 @@ export default function App() {
             onCountdownFinish={() => {
               setKeptWinnerSeatId(null);
               resetHandState();
+              speakTurkish('Oyun başladı.', { rate: 1.0, pitch: 1.18, interrupt: false });
               setActiveTab('oyun');
             }}
           />
