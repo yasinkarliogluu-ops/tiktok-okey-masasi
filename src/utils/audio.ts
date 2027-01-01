@@ -1,9 +1,15 @@
 let audioCtx: AudioContext | null = null;
 let voiceEnabled = true;
 let isAudioUnlocked = false;
+let speechWarmedUp = false;
 let unlockListenersBound = false;
 
 export function setVoiceEnabled(enabled: boolean) {
+  if (!enabled && isAudioUnlocked) {
+    // Once unlocked, keep voice permanently open across page changes
+    voiceEnabled = true;
+    return;
+  }
   voiceEnabled = enabled;
   if (!enabled) {
     clearSpeechQueue(true);
@@ -104,10 +110,22 @@ interface SpeechQueueItem {
 let speechSeq = 0;
 const speechQueue: SpeechQueueItem[] = [];
 let isProcessing = false;
+let lastSpeakCallAt = 0;
 let currentUtterance: SpeechSynthesisUtterance | null = null;
 let safetyTimer: number | null = null;
 let pendingNextTimer: number | null = null;
+let pendingRetryTimer: number | null = null;
 const idleWaiters: (() => void)[] = [];
+const speechStartListeners = new Set<(text: string) => void>();
+
+export function subscribeSpeechStart(
+  listener: (text: string) => void
+): () => void {
+  speechStartListeners.add(listener);
+  return () => {
+    speechStartListeners.delete(listener);
+  };
+}
 
 function clearSafetyTimer() {
   if (safetyTimer !== null) {
@@ -121,6 +139,23 @@ function clearPendingNextTimer() {
     window.clearTimeout(pendingNextTimer);
     pendingNextTimer = null;
   }
+}
+
+function clearPendingRetryTimer() {
+  if (pendingRetryTimer !== null) {
+    window.clearTimeout(pendingRetryTimer);
+    pendingRetryTimer = null;
+  }
+}
+
+function scheduleRetryInOneSecond() {
+  clearPendingRetryTimer();
+  pendingRetryTimer = window.setTimeout(() => {
+    pendingRetryTimer = null;
+    if (!isProcessing && speechQueue.length > 0 && voiceEnabled) {
+      processSpeechQueue();
+    }
+  }, 1000);
 }
 
 function resolveItem(item: SpeechQueueItem | undefined) {
@@ -168,6 +203,7 @@ export function waitForSpeechIdle(): Promise<void> {
 export function clearSpeechQueue(interruptCurrent = true) {
   clearSafetyTimer();
   clearPendingNextTimer();
+  clearPendingRetryTimer();
 
   if (interruptCurrent) {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -199,13 +235,9 @@ export function clearSpeechQueue(interruptCurrent = true) {
  */
 function processSpeechQueue() {
   if (!voiceEnabled || speechQueue.length === 0) {
+    clearPendingRetryTimer();
     isProcessing = false;
     notifyIdleIfEmpty();
-    return;
-  }
-
-  // If browser has not yet received a user gesture, wait until unlocked
-  if (!isAudioUnlocked) {
     return;
   }
 
@@ -225,22 +257,13 @@ function processSpeechQueue() {
     return;
   }
 
-  // Drop stale queued items older than 8s so old announcements never lag behind
-  const now = Date.now();
-  while (
-    speechQueue.length > 1 &&
-    !speechQueue[0].persistUntilUnlock &&
-    now - speechQueue[0].createdAt > 8000
-  ) {
-    resolveItem(speechQueue.shift());
-  }
-
   const item = speechQueue[0];
   if (!item) {
     notifyIdleIfEmpty();
     return;
   }
 
+  clearPendingRetryTimer();
   isProcessing = true;
 
   try {
@@ -265,9 +288,64 @@ function processSpeechQueue() {
     }
 
     let finished = false;
+    let didStart = false;
+    let startCheckTimer: number | null = null;
+
+    const clearStartCheckTimer = () => {
+      if (startCheckTimer !== null) {
+        window.clearTimeout(startCheckTimer);
+        startCheckTimer = null;
+      }
+    };
+
+    const markStarted = () => {
+      if (didStart) return;
+      didStart = true;
+      isAudioUnlocked = true;
+      clearStartCheckTimer();
+      clearPendingRetryTimer();
+      removeUnlockListeners();
+      // Start full completion safety timer only once speech actually starts
+      clearSafetyTimer();
+      const safetyMs = Math.max(
+        2000,
+        Math.min(25000, item.text.length * 115 + 2000)
+      );
+      safetyTimer = window.setTimeout(handleDone, safetyMs);
+      speechStartListeners.forEach((fn) => {
+        try {
+          fn(item.text);
+        } catch {
+          // ignore
+        }
+      });
+    };
+
+    const retrySameItem = () => {
+      if (finished || didStart) return;
+      finished = true;
+      clearStartCheckTimer();
+      clearSafetyTimer();
+      if (currentUtterance === utterance) {
+        currentUtterance = null;
+      }
+      try {
+        synth.cancel();
+      } catch {
+        // ignore
+      }
+      isProcessing = false;
+      isAudioUnlocked = false;
+      speechWarmedUp = false;
+      bindUnlockListeners();
+      // NEVER delete the voice — keep it at the front of the queue and retry after 1 second
+      scheduleRetryInOneSecond();
+    };
+
     const handleDone = () => {
       if (finished) return;
       finished = true;
+      clearStartCheckTimer();
       clearSafetyTimer();
       if (currentUtterance === utterance) {
         currentUtterance = null;
@@ -291,34 +369,40 @@ function processSpeechQueue() {
       }, 120);
     };
 
-    utterance.onend = handleDone;
-    utterance.onerror = handleDone;
+    utterance.onstart = markStarted;
+    utterance.onend = () => {
+      if (!didStart) {
+        // Some browsers emit onend immediately when blocked without firing onstart
+        retrySameItem();
+        return;
+      }
+      handleDone();
+    };
+    utterance.onerror = () => {
+      if (!didStart) {
+        retrySameItem();
+        return;
+      }
+      handleDone();
+    };
 
-    // Safety timeout in case browser speech engine fails to emit onend
-    clearSafetyTimer();
-    const safetyMs = Math.max(
-      1800,
-      Math.min(9500, item.text.length * 95 + 1200)
-    );
-    safetyTimer = window.setTimeout(handleDone, safetyMs);
+    // If speech has not started after 1 second, keep it in the queue and retry every 1 second until it starts
+    startCheckTimer = window.setTimeout(() => {
+      if (finished || didStart) return;
+      if (typeof window !== 'undefined' && window.speechSynthesis?.speaking) {
+        markStarted();
+        return;
+      }
+      retrySameItem();
+    }, 1000);
 
+    lastSpeakCallAt = Date.now();
     synth.speak(utterance);
   } catch {
     clearSafetyTimer();
-    if (speechQueue.length > 0 && speechQueue[0].id === item.id) {
-      speechQueue.shift();
-    }
-    resolveItem(item);
     isProcessing = false;
-    if (speechQueue.length === 0) {
-      notifyIdleIfEmpty();
-      return;
-    }
-    clearPendingNextTimer();
-    pendingNextTimer = window.setTimeout(() => {
-      pendingNextTimer = null;
-      processSpeechQueue();
-    }, 100);
+    bindUnlockListeners();
+    scheduleRetryInOneSecond();
   }
 }
 
@@ -367,18 +451,7 @@ function enqueueSpeech(
       }
     }
 
-    if (options?.interrupt) {
-      clearSpeechQueue(true);
-    }
-
-    // While audio is still locked (no user gesture yet), keep ONLY the latest pending system line
-    // so old lines never pile up and play late after the first tap ("geriden gelmesin")
-    if (!isAudioUnlocked) {
-      while (speechQueue.length > 0) {
-        resolveItem(speechQueue.shift());
-      }
-    }
-
+    // Never interrupt or delete another system voice — strictly queue every voice in FIFO order
     // Deduplicate identical consecutive pending/current system text
     const lastItem = speechQueue[speechQueue.length - 1];
     if (lastItem && lastItem.type === 'system' && lastItem.text === clean) {
@@ -396,35 +469,15 @@ function enqueueSpeech(
       pitch: options?.pitch ?? 1.15,
       type,
       createdAt: Date.now(),
-      persistUntilUnlock: options?.persistUntilUnlock,
+      persistUntilUnlock: true,
       resolvers: [resolve],
     };
 
-    if (type === 'comment') {
-      speechQueue.push(newItem);
-    } else {
-      speechQueue.push(newItem);
-    }
+    speechQueue.push(newItem);
 
-    if (isAudioUnlocked && !isProcessing && pendingNextTimer === null) {
+    // Always try to speak immediately without waiting for an extra tap
+    if (!isProcessing && pendingNextTimer === null && pendingRetryTimer === null) {
       processSpeechQueue();
-    } else if (
-      !isAudioUnlocked &&
-      !options?.persistUntilUnlock &&
-      typeof window !== 'undefined'
-    ) {
-      // Never deadlock async flows if user hasn't interacted yet (e.g. muted/unclicked browser)
-      const fallbackMs = options?.mutedDelayMs ?? 900;
-      window.setTimeout(() => {
-        if (!isAudioUnlocked) {
-          const idx = speechQueue.findIndex((q) => q.id === newItem.id);
-          if (idx !== -1) {
-            speechQueue.splice(idx, 1);
-          }
-          resolveItem(newItem);
-          notifyIdleIfEmpty();
-        }
-      }, fallbackMs);
     }
   });
 }
@@ -435,6 +488,7 @@ function enqueueSpeech(
  * Drops stale queued items (>5s old) so old prompts never play late.
  */
 export function unlockAudioAndSpeech() {
+  voiceEnabled = true;
   if (!isAudioUnlocked) {
     isAudioUnlocked = true;
   }
@@ -446,39 +500,125 @@ export function unlockAudioAndSpeech() {
     try {
       window.speechSynthesis.resume();
       window.speechSynthesis.getVoices();
+      // Only run silent warm-up if there isn't already a queued utterance waiting to speak right now
+      if (!speechWarmedUp && !isProcessing && speechQueue.length === 0) {
+        speechWarmedUp = true;
+        const warm = new SpeechSynthesisUtterance(' ');
+        warm.lang = 'tr-TR';
+        warm.volume = 0;
+        warm.rate = 2;
+        window.speechSynthesis.speak(warm);
+      } else if (speechQueue.length > 0) {
+        speechWarmedUp = true;
+      }
     } catch {
       // ignore
     }
   }
-  const now = Date.now();
-  while (
-    speechQueue.length > 0 &&
-    !speechQueue[0].persistUntilUnlock &&
-    now - speechQueue[0].createdAt > 5000
-  ) {
-    resolveItem(speechQueue.shift());
-  }
+  clearPendingRetryTimer();
   if (!isProcessing && pendingNextTimer === null && speechQueue.length > 0) {
     processSpeechQueue();
   }
 }
 
+/**
+ * Ensures a persistent intro line sits at the front of the FIFO queue and starts speaking
+ * immediately inside a user gesture — WITHOUT overlapping any actively speaking voice
+ * and WITHOUT discarding any queued follow-up (such as "Kod kopyalandı...").
+ */
+export function ensureSpeechInFrontOrReplay(text: string) {
+  const clean = (text || '').trim();
+  if (!clean) return;
+  voiceEnabled = true;
+
+  const synthSpeaking =
+    typeof window !== 'undefined' &&
+    Boolean(window.speechSynthesis?.speaking);
+
+  // Already actively speaking — or just invoked within the last 1.2s — never overlap or stutter!
+  if (isProcessing && (synthSpeaking || Date.now() - lastSpeakCallAt < 1200)) {
+    return;
+  }
+
+  // If stalled/blocked (>1.2s without genuinely speaking), clear the stalled flag and restart from front
+  if (isProcessing && !synthSpeaking) {
+    clearSafetyTimer();
+    clearPendingNextTimer();
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      // ignore
+    }
+    currentUtterance = null;
+    isProcessing = false;
+  }
+
+  // Make sure `clean` is at the front of the queue (keeping any follow-up like copy voice behind it)
+  const existingIdx = speechQueue.findIndex(
+    (q) => q.type === 'system' && q.text === clean
+  );
+  if (existingIdx > 0) {
+    const [existing] = speechQueue.splice(existingIdx, 1);
+    existing.persistUntilUnlock = true;
+    speechQueue.unshift(existing);
+  } else if (existingIdx === -1) {
+    speechQueue.unshift({
+      id: ++speechSeq,
+      text: clean,
+      rate: 1.0,
+      pitch: 1.15,
+      type: 'system',
+      createdAt: Date.now(),
+      persistUntilUnlock: true,
+      resolvers: [],
+    });
+  } else {
+    speechQueue[0].persistUntilUnlock = true;
+  }
+
+  unlockAudioAndSpeech();
+}
+
 function handleFirstUserTouch() {
   unlockAudioAndSpeech();
-  removeUnlockListeners();
+  // Do NOT remove listeners here if speech was blocked or hasn't started yet;
+  // listeners are removed in utterance.onstart (or once idle with empty queue).
+  if (speechQueue.length === 0 && isAudioUnlocked) {
+    removeUnlockListeners();
+  }
 }
 
 function removeUnlockListeners() {
+  unlockListenersBound = false;
   if (typeof document !== 'undefined') {
     document.removeEventListener('pointerdown', handleFirstUserTouch);
     document.removeEventListener('touchstart', handleFirstUserTouch);
+    document.removeEventListener('touchend', handleFirstUserTouch);
     document.removeEventListener('click', handleFirstUserTouch);
   }
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerdown', handleFirstUserTouch);
     window.removeEventListener('touchstart', handleFirstUserTouch);
+    window.removeEventListener('touchend', handleFirstUserTouch);
     window.removeEventListener('click', handleFirstUserTouch);
   }
+}
+
+function bindUnlockListeners() {
+  if (unlockListenersBound || typeof document === 'undefined') return;
+  unlockListenersBound = true;
+  document.addEventListener('pointerdown', handleFirstUserTouch, {
+    passive: true,
+  });
+  document.addEventListener('touchstart', handleFirstUserTouch, {
+    passive: true,
+  });
+  document.addEventListener('touchend', handleFirstUserTouch, {
+    passive: true,
+  });
+  document.addEventListener('click', handleFirstUserTouch, {
+    passive: true,
+  });
 }
 
 export function preloadVoices() {
@@ -497,18 +637,7 @@ export function preloadVoices() {
       }
     }
 
-    if (!unlockListenersBound && typeof document !== 'undefined') {
-      unlockListenersBound = true;
-      document.addEventListener('pointerdown', handleFirstUserTouch, {
-        passive: true,
-      });
-      document.addEventListener('touchstart', handleFirstUserTouch, {
-        passive: true,
-      });
-      document.addEventListener('click', handleFirstUserTouch, {
-        passive: true,
-      });
-    }
+    bindUnlockListeners();
   } catch {
     // ignore
   }

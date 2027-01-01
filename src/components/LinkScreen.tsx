@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
-  Copy,
   KeyRound,
   Lock,
   User,
-  Volume2,
   X,
 } from 'lucide-react';
 import {
+  ensureSpeechInFrontOrReplay,
+  isAudioReady,
   playChimeSound,
   playTileClickSound,
   setVoiceEnabled,
+  subscribeSpeechStart,
   unlockAudioAndSpeech,
   waitForSpeechIdle,
 } from '../utils/audio';
@@ -51,12 +52,17 @@ export function LinkScreen({
     avatarUrl: '',
   });
 
+  const [introVoiceStarted, setIntroVoiceStarted] = useState(() =>
+    isAudioReady()
+  );
+
   // Admin "Giriş" (Password: 1996) Modal State
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [adminPassword, setAdminPassword] = useState('');
   const [adminError, setAdminError] = useState<string | null>(null);
 
   const introSpokenRef = useRef(false);
+  const introVoiceStartedRef = useRef(isAudioReady());
   const copyTimerRef = useRef<number | null>(null);
   const stepRef = useRef<LinkStep>(step);
   const checkingSpokenRef = useRef(false);
@@ -65,6 +71,26 @@ export function LinkScreen({
   const canTapProfileRef = useRef(false);
   const unmountedRef = useRef(false);
   const onCodeIssuedRef = useRef(onCodeIssued);
+  const sessionIdRef = useRef<string>('');
+
+  const getPlayerSessionId = () => {
+    if (sessionIdRef.current) return sessionIdRef.current;
+    try {
+      const stored = window.localStorage.getItem('okey_player_session_id');
+      if (stored) {
+        sessionIdRef.current = stored;
+        return stored;
+      }
+      const created = `p-${Date.now()}-${Math.floor(Math.random() * 1000000)}`;
+      window.localStorage.setItem('okey_player_session_id', created);
+      sessionIdRef.current = created;
+      return created;
+    } catch {
+      const fallback = `p-${Date.now()}-${Math.floor(Math.random() * 1000000)}`;
+      sessionIdRef.current = fallback;
+      return fallback;
+    }
+  };
 
   useEffect(() => {
     stepRef.current = step;
@@ -74,19 +100,59 @@ export function LinkScreen({
     onCodeIssuedRef.current = onCodeIssued;
   }, [onCodeIssued]);
 
-  const issueFreshCode = () => {
-    fetch('/api/code/issue', { method: 'POST' })
+  const issueFreshCode = (forceNew = false) => {
+    const sessionId = getPlayerSessionId();
+    fetch('/api/code/issue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId, forceNew }),
+    })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { code?: string; ttlSeconds?: number } | null) => {
-        const nextCode =
-          data?.code || String(Math.floor(1000 + Math.random() * 9000));
-        checkingSpokenRef.current = false;
-        checkingSpeechPromiseRef.current = null;
-        transitioningToVerifiedRef.current = false;
-        setCurrentCode(nextCode);
-        setCodeSecondsLeft(data?.ttlSeconds ?? codeDurationSeconds);
-        onCodeIssuedRef.current?.(nextCode);
-      })
+      .then(
+        (
+          data: {
+            code?: string;
+            sessionId?: string;
+            ttlSeconds?: number;
+            status?: string;
+            author?: string | null;
+            avatarUrl?: string | null;
+          } | null
+        ) => {
+          if (data?.sessionId) {
+            sessionIdRef.current = data.sessionId;
+            try {
+              window.localStorage.setItem(
+                'okey_player_session_id',
+                data.sessionId
+              );
+            } catch {
+              // ignore storage errors
+            }
+          }
+          const nextCode =
+            data?.code || String(Math.floor(1000 + Math.random() * 9000));
+          setCurrentCode(nextCode);
+          setCodeSecondsLeft(data?.ttlSeconds ?? codeDurationSeconds);
+          onCodeIssuedRef.current?.(nextCode);
+
+          // If the server already caught this player's code in comments while away,
+          // jump straight into "Kod kontrol ediliyor" (polling will then show profile picture after speech).
+          if (data?.status === 'checking' || data?.status === 'verified') {
+            if (data.author) {
+              setVerifiedPlayer({
+                name: data.author,
+                avatarUrl: data.avatarUrl || '',
+              });
+            }
+            enterCheckingState();
+          } else {
+            checkingSpokenRef.current = false;
+            checkingSpeechPromiseRef.current = null;
+            transitioningToVerifiedRef.current = false;
+          }
+        }
+      )
       .catch(() => {
         const fallbackCode = String(Math.floor(1000 + Math.random() * 9000));
         checkingSpokenRef.current = false;
@@ -108,20 +174,85 @@ export function LinkScreen({
     };
   }, []);
 
-  // When LinkScreen opens, queue female voice instructions until first screen touch unlocks audio
+  // Queue the exact intro voice once on open inside the single FIFO queue.
+  // Any movement (touch, swipe, slight scroll, pointer move, click, wheel, key) starts it immediately,
+  // and once utterance.onstart confirms it actually started, all listeners detach so it plays ONLY ONCE.
   useEffect(() => {
-    if (introSpokenRef.current) return;
-    introSpokenRef.current = true;
-    void speakFlowLine(PLAYER_FLOW_COPY.linkIntro, {
-      persistUntilUnlock: true,
+    setVoiceEnabled(true);
+
+    const DOC_EVENTS = [
+      'pointerdown',
+      'pointermove',
+      'touchstart',
+      'touchmove',
+      'touchend',
+      'click',
+      'keydown',
+    ] as const;
+
+    const WIN_EVENTS = ['scroll', 'wheel'] as const;
+
+    const cleanup = () => {
+      DOC_EVENTS.forEach((evt) => {
+        document.removeEventListener(evt, handleAnyMovement, true);
+      });
+      WIN_EVENTS.forEach((evt) => {
+        window.removeEventListener(evt, handleAnyMovement, true);
+      });
+    };
+
+    const unsubscribeStart = subscribeSpeechStart((text) => {
+      if (text === PLAYER_FLOW_COPY.linkIntro) {
+        introVoiceStartedRef.current = true;
+        cleanup();
+        if (!unmountedRef.current) {
+          setIntroVoiceStarted(true);
+        }
+      }
     });
+
+    if (!introSpokenRef.current) {
+      introSpokenRef.current = true;
+      void speakFlowLine(PLAYER_FLOW_COPY.linkIntro, {
+        persistUntilUnlock: true,
+      });
+    }
+
+    function handleAnyMovement() {
+      if (introVoiceStartedRef.current || stepRef.current !== 'code') {
+        cleanup();
+        return;
+      }
+      setVoiceEnabled(true);
+      ensureSpeechInFrontOrReplay(PLAYER_FLOW_COPY.linkIntro);
+    }
+
+    if (!introVoiceStartedRef.current) {
+      DOC_EVENTS.forEach((evt) => {
+        document.addEventListener(evt, handleAnyMovement, {
+          capture: true,
+          passive: true,
+        });
+      });
+      WIN_EVENTS.forEach((evt) => {
+        window.addEventListener(evt, handleAnyMovement, {
+          capture: true,
+          passive: true,
+        });
+      });
+    }
+
+    return () => {
+      cleanup();
+      unsubscribeStart();
+    };
   }, []);
 
-  // 1-minute countdown under the code; when expired, issue a brand-new 4-digit code
+  // 1-minute countdown under the code; when expired, ask server for a brand-new code (only if not matched)
   useEffect(() => {
     if (step !== 'code') return;
     if (codeSecondsLeft <= 0) {
-      issueFreshCode();
+      issueFreshCode(false);
       return;
     }
     const timer = window.setTimeout(() => {
@@ -153,8 +284,11 @@ export function LinkScreen({
     const checkStatus = async () => {
       if (stepRef.current === 'verified') return;
       try {
+        const sessionId = getPlayerSessionId();
         const res = await fetch(
-          `/api/code/status?code=${encodeURIComponent(currentCode)}`
+          `/api/code/status?code=${encodeURIComponent(
+            currentCode
+          )}&sessionId=${encodeURIComponent(sessionId)}`
         );
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as {
@@ -198,15 +332,6 @@ export function LinkScreen({
             stepRef.current = 'verified';
             setStep('verified');
           }
-        } else if (data.status === 'rejected') {
-          // Wrong code -> never show profile picture, return to code page
-          transitioningToVerifiedRef.current = false;
-          checkingSpokenRef.current = false;
-          checkingSpeechPromiseRef.current = null;
-          canTapProfileRef.current = false;
-          setCanTapProfile(false);
-          stepRef.current = 'code';
-          setStep('code');
         } else if (data.status === 'expired') {
           transitioningToVerifiedRef.current = false;
           checkingSpokenRef.current = false;
@@ -222,11 +347,21 @@ export function LinkScreen({
       }
     };
 
+    // Check immediately on entry, on returning to the tab, and silently every 2 seconds
     checkStatus();
-    const interval = window.setInterval(checkStatus, 1000);
+    const interval = window.setInterval(checkStatus, 2000);
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void checkStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
     };
   }, [currentCode]);
 
@@ -264,14 +399,43 @@ export function LinkScreen({
     }
   }, [isCodeSeenInComments, step]);
 
-  // Rule 1: Copy button ONLY copies the code and displays "Kopyalandı". Never changes page or advances.
+  // Copy code on tap (directly on the code) and show "Kopyalandı" underneath.
+  // NEVER interrupt the opening "Hoş geldin..." voice — if it hasn't started yet, start it first,
+  // then strictly queue "Kod kopyalandı..." behind it.
   const handleCopyCode = () => {
-    unlockAudioAndSpeech();
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(currentCode).catch(() => {});
+    setVoiceEnabled(true);
+    if (!introVoiceStartedRef.current) {
+      ensureSpeechInFrontOrReplay(PLAYER_FLOW_COPY.linkIntro);
+    } else {
+      unlockAudioAndSpeech();
     }
+
+    const copyFallback = () => {
+      try {
+        const el = document.createElement('textarea');
+        el.value = currentCode;
+        el.setAttribute('readonly', '');
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+      } catch {
+        // ignore clipboard fallback error
+      }
+    };
+
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(currentCode).catch(copyFallback);
+    } else {
+      copyFallback();
+    }
+
     playTileClickSound();
-    void speakFlowLine(PLAYER_FLOW_COPY.codeCopiedVoice, { interrupt: true });
+    void speakFlowLine(PLAYER_FLOW_COPY.codeCopiedVoice, {
+      persistUntilUnlock: true,
+    });
     setCopied(true);
     if (copyTimerRef.current) {
       window.clearTimeout(copyTimerRef.current);
@@ -279,7 +443,7 @@ export function LinkScreen({
     copyTimerRef.current = window.setTimeout(() => {
       setCopied(false);
       copyTimerRef.current = null;
-    }, 2000);
+    }, 2500);
   };
 
   const handleProfileTap = () => {
@@ -292,6 +456,8 @@ export function LinkScreen({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        code: currentCode,
+        sessionId: getPlayerSessionId(),
         name: verifiedPlayer.name,
         avatarUrl: verifiedPlayer.avatarUrl || '',
       }),
@@ -320,11 +486,12 @@ export function LinkScreen({
       className="flex-1 flex flex-col items-center justify-center px-4 py-4 select-none animate-soft-pop"
     >
       <div className="relative w-full max-w-[340px] rounded-3xl bg-black/60 backdrop-blur-md border-2 border-amber-400/60 px-5 py-6 text-center shadow-[0_18px_42px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,240,185,0.22)]">
-        {/* Top Header Row: Admin "Giriş" on top-left, "Ses Aç" on top-right */}
-        <div className="w-full flex items-center justify-between mb-2">
+        {/* Top Header Row: Admin "Giriş" on top-left */}
+        <div className="w-full flex items-center justify-start mb-2">
           {/* Subtle Admin Giriş button (only for the creator with 1996 password) */}
           <button
             type="button"
+            data-admin-btn="true"
             onClick={() => {
               unlockAudioAndSpeech();
               setAdminError(null);
@@ -335,26 +502,6 @@ export function LinkScreen({
           >
             <KeyRound className="w-3.5 h-3.5 text-amber-300 shrink-0" />
             <span>Giriş</span>
-          </button>
-
-          {/* Sound unlock / enable */}
-          <button
-            type="button"
-            onClick={() => {
-              setVoiceEnabled(true);
-              unlockAudioAndSpeech();
-              playTileClickSound();
-              if (step === 'code') {
-                void speakFlowLine(PLAYER_FLOW_COPY.linkIntro, {
-                  interrupt: true,
-                });
-              }
-            }}
-            aria-label="Ses Aç"
-            className="flex items-center gap-1 rounded-full bg-amber-400/18 hover:bg-amber-400/30 active:scale-95 border border-amber-300/60 px-2.5 py-1 text-[11px] font-extrabold text-amber-200 shadow-sm cursor-pointer transition-all"
-          >
-            <Volume2 className="w-3.5 h-3.5 shrink-0" />
-            <span>Ses Aç</span>
           </button>
         </div>
 
@@ -373,34 +520,52 @@ export function LinkScreen({
               Canlı Yayın Kodun
             </div>
 
-            {/* Prominent Gold Code */}
-            <div className="gold-title-glow font-display text-[46px] font-extrabold tracking-[0.14em] leading-tight tabular-nums select-all my-1">
-              {currentCode}
-            </div>
-
-            {/* Copy Button */}
+            {/* Prominent Clickable Gold Code (tap directly on code to copy) */}
             <button
               type="button"
+              data-copy-code="true"
               onClick={handleCopyCode}
-              className="w-full min-h-[44px] rounded-xl bg-gradient-to-b from-yellow-300 via-amber-400 to-amber-500 hover:brightness-110 active:scale-[0.98] text-[#221102] font-display text-[14px] font-extrabold flex items-center justify-center gap-1.5 shadow-[0_5px_15px_rgba(250,204,21,0.4),0_2px_0_#925e04] cursor-pointer transition-all"
+              aria-label={`Kodu kopyala: ${currentCode}`}
+              className="group relative my-1 px-4 py-1 rounded-2xl border-2 border-amber-300/55 bg-black/45 hover:bg-amber-400/15 active:scale-95 shadow-[0_0_24px_rgba(250,204,21,0.28)] cursor-pointer transition-all focus:outline-none"
             >
-              {copied ? (
-                <>
-                  <Check className="w-4 h-4 shrink-0" strokeWidth={3} />
-                  <span>{PLAYER_FLOW_COPY.codeCopiedLabel}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-4 h-4 shrink-0" />
-                  <span>{PLAYER_FLOW_COPY.copyButtonLabel}</span>
-                </>
-              )}
+              <span className="gold-title-glow font-display text-[48px] font-extrabold tracking-[0.14em] leading-tight tabular-nums select-all block">
+                {currentCode}
+              </span>
             </button>
 
-            {/* Exact instruction requested by user: */}
-            <p className="mt-3 text-[12px] font-bold text-amber-200 leading-snug px-1">
-              {PLAYER_FLOW_COPY.linkIntro}
-            </p>
+            {/* "Kopyalandı" label directly underneath the code when copied */}
+            {copied ? (
+              <div
+                aria-live="polite"
+                className="mt-1 inline-flex items-center gap-1 rounded-full bg-emerald-500/25 border border-emerald-300/80 px-3 py-0.5 text-[13px] font-extrabold text-emerald-200 shadow-sm animate-soft-pop"
+              >
+                <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={3} />
+                <span>{PLAYER_FLOW_COPY.codeCopiedLabel}</span>
+              </div>
+            ) : (
+              <span className="mt-1 text-[11px] font-semibold text-amber-200/75">
+                Kodun üstüne basarak kopyala
+              </span>
+            )}
+
+            {/* Exact instruction text — shown LARGE when voice hasn't started yet */}
+            <div
+              className={`mt-3 w-full rounded-2xl px-3 py-2.5 border leading-snug transition-all ${
+                !introVoiceStarted
+                  ? 'bg-amber-400/15 border-amber-300/85 shadow-[0_0_20px_rgba(250,204,21,0.25)]'
+                  : 'bg-black/35 border-amber-300/35'
+              }`}
+            >
+              <p
+                className={
+                  !introVoiceStarted
+                    ? 'text-[16.5px] sm:text-[17.5px] font-extrabold text-yellow-100'
+                    : 'text-[12.5px] font-bold text-amber-200'
+                }
+              >
+                {PLAYER_FLOW_COPY.linkIntro}
+              </p>
+            </div>
 
             {/* 1-Minute Countdown */}
             {codeSecondsLeft > 0 ? (

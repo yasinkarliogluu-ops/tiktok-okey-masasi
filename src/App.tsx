@@ -355,6 +355,19 @@ export default function App() {
   const [issuedLinkCode, setIssuedLinkCode] = useState('8472');
   const [isLinkCodeInComments, setIsLinkCodeInComments] = useState(false);
   const [introVideoOpen, setIntroVideoOpen] = useState(false);
+  const [tikTokStatus, setTikTokStatus] = useState<{
+    connected: boolean;
+    connecting: boolean;
+    username: string;
+  }>({ connected: false, connecting: false, username: '' });
+  const [diagnosticLogs, setDiagnosticLogs] = useState<
+    {
+      id: string;
+      time: string;
+      type: 'code_saved' | 'comment' | 'matched' | 'unmatched';
+      message: string;
+    }[]
+  >([]);
 
   const issuedLinkCodeRef = useRef(issuedLinkCode);
   useEffect(() => {
@@ -461,9 +474,9 @@ export default function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data: Partial<AdminSettings> | null) => {
         if (data && typeof data === 'object') {
-          const merged = { ...DEFAULT_ADMIN_SETTINGS, ...data };
+          const merged = { ...DEFAULT_ADMIN_SETTINGS, ...data, voiceEnabled: true };
           setAdminSettings(merged);
-          setVoiceEnabled(merged.voiceEnabled);
+          setVoiceEnabled(true);
         } else {
           setVoiceEnabled(true);
         }
@@ -472,6 +485,67 @@ export default function App() {
         setVoiceEnabled(true);
       });
   }, []);
+
+  const fetchTikTokStatus = useCallback(() => {
+    fetch('/api/tiktok/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            connected?: boolean;
+            connecting?: boolean;
+            username?: string;
+          } | null
+        ) => {
+          if (!data) return;
+          setTikTokStatus({
+            connected: Boolean(data.connected),
+            connecting: Boolean(data.connecting),
+            username: data.username || '',
+          });
+        }
+      )
+      .catch(() => {});
+  }, []);
+
+  const fetchAdminLogs = useCallback(() => {
+    fetch('/api/admin/logs')
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            logs?: {
+              id: string;
+              time: string;
+              type: 'code_saved' | 'comment' | 'matched' | 'unmatched';
+              message: string;
+            }[];
+          } | null
+        ) => {
+          if (!data || !Array.isArray(data.logs)) return;
+          setDiagnosticLogs(data.logs);
+        }
+      )
+      .catch(() => {});
+  }, []);
+
+  // Poll background TikTok listener status across all pages (visible to everyone)
+  useEffect(() => {
+    fetchTikTokStatus();
+    const interval = window.setInterval(fetchTikTokStatus, 2000);
+    return () => window.clearInterval(interval);
+  }, [fetchTikTokStatus]);
+
+  // Poll owner-only diagnostic logs ONLY when 1996 admin is unlocked
+  useEffect(() => {
+    if (!isAdminUnlocked) {
+      setDiagnosticLogs([]);
+      return;
+    }
+    fetchAdminLogs();
+    const interval = window.setInterval(fetchAdminLogs, 1500);
+    return () => window.clearInterval(interval);
+  }, [isAdminUnlocked, fetchAdminLogs]);
 
   const showTableBanner = useCallback((message: string, durationMs = 3000) => {
     if (bannerTimerRef.current) {
@@ -554,6 +628,7 @@ export default function App() {
       setFinishedWithOkey(usedOkeyToFinish);
       setWinner(winPlayer);
       playChimeSound();
+      speakTurkish(`Tebrikler! Kazanan ${winPlayer.name}.`);
     },
     [clearTurnTimers]
   );
@@ -1242,10 +1317,11 @@ export default function App() {
 
   const handleSeatedPlayersSync = useCallback(
     (seated: SeatedBroadcastPlayer[]) => {
-      if (playWithBotsRef.current && seated.length === 0) return;
+      const verifiedSeated = seated.filter((p) => p.verified && p.joinedWaiting);
+      if (playWithBotsRef.current && verifiedSeated.length === 0) return;
       const seatOrder: WaitingSeatId[] = ['elif', 'baran', 'zeynep', 'sen'];
       const nextRoster: WaitingRosterSlot[] = seatOrder.map((seatId) => {
-        const match = seated.find((p) => p.seatId === seatId);
+        const match = verifiedSeated.find((p) => p.seatId === seatId);
         if (match) {
           return {
             id: seatId,
@@ -1275,9 +1351,9 @@ export default function App() {
       setTableRoster(nextRoster);
       const nextPlayers = buildPlayersFromRoster(nextRoster, {
         sen: rackRef.current.filter(Boolean).length,
-        zeynep: seated.some((p) => p.seatId === 'zeynep') ? 14 : 0,
-        baran: seated.some((p) => p.seatId === 'baran') ? 14 : 0,
-        karsi: seated.some((p) => p.seatId === 'elif') ? 14 : 0,
+        zeynep: verifiedSeated.some((p) => p.seatId === 'zeynep') ? 14 : 0,
+        baran: verifiedSeated.some((p) => p.seatId === 'baran') ? 14 : 0,
+        karsi: verifiedSeated.some((p) => p.seatId === 'elif') ? 14 : 0,
       });
       playersRef.current = nextPlayers;
       setPlayers(nextPlayers);
@@ -1524,8 +1600,35 @@ export default function App() {
           </nav>
         )}
 
+        {/* COMPACT TIKTOK LISTENER STATUS VISIBLE ON EVERY PAGE */}
+        <div className="relative z-20 flex justify-end px-2.5 pt-1.5 shrink-0 pointer-events-none">
+          <div
+            aria-label="TikTok Bağlantı Durumu"
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold backdrop-blur-md border shadow-sm ${
+              tikTokStatus.connected
+                ? 'bg-emerald-950/75 border-emerald-400/70 text-emerald-200'
+                : 'bg-black/60 border-white/20 text-white/75'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                tikTokStatus.connected
+                  ? 'bg-emerald-400 animate-pulse'
+                  : tikTokStatus.connecting
+                  ? 'bg-amber-400 animate-pulse'
+                  : 'bg-rose-400/80'
+              }`}
+            />
+            <span className="truncate max-w-[180px]">
+              {tikTokStatus.connected && tikTokStatus.username
+                ? `Bağlı @${tikTokStatus.username}`
+                : 'Bağlı değil'}
+            </span>
+          </div>
+        </div>
+
         {/* BIG 2-LINE 3D EMBOSSED GOLD LOGO WITH CROWN */}
-        <header className="relative z-20 flex flex-col items-center pt-2 pb-0.5 px-3 text-center shrink-0">
+        <header className="relative z-20 flex flex-col items-center pt-1 pb-0.5 px-3 text-center shrink-0">
           <Crown
             className="w-6 h-6 text-amber-300 fill-amber-400 drop-shadow-[0_2px_10px_rgba(250,204,21,0.95)] -mb-1"
             strokeWidth={2.2}
@@ -1801,6 +1904,50 @@ export default function App() {
             </button>
           </div>
         </div>
+      )}
+      {/* OWNER-ONLY COMPACT DIAGNOSTIC LOG (NEVER SHOWN TO NORMAL PLAYERS) */}
+      {isAdminUnlocked && (
+        <aside
+          aria-label="Hata Günlüğü"
+          className="relative z-20 mx-2 mb-2 mt-1 rounded-xl bg-black/82 border border-amber-400/40 px-2.5 py-1.5 text-[10px] shadow-md shrink-0"
+        >
+          <div className="flex items-center justify-between border-b border-white/10 pb-0.5 mb-1">
+            <span className="font-display font-extrabold text-amber-300 tracking-wide">
+              Hata Günlüğü
+            </span>
+            <span className="text-white/45 tabular-nums">
+              {diagnosticLogs.length} kayıt
+            </span>
+          </div>
+          <div className="max-h-[76px] overflow-y-auto space-y-0.5 pr-0.5">
+            {diagnosticLogs.length === 0 ? (
+              <p className="text-white/45 italic">Henüz kayıt yok</p>
+            ) : (
+              diagnosticLogs
+                .slice()
+                .reverse()
+                .map((log) => (
+                  <div
+                    key={log.id}
+                    className={`flex items-start gap-1.5 leading-snug ${
+                      log.type === 'matched'
+                        ? 'text-emerald-300 font-bold'
+                        : log.type === 'unmatched'
+                        ? 'text-rose-300 font-semibold'
+                        : log.type === 'code_saved'
+                        ? 'text-amber-200 font-semibold'
+                        : 'text-white/85'
+                    }`}
+                  >
+                    <span className="text-white/40 tabular-nums shrink-0">
+                      {log.time}
+                    </span>
+                    <span className="break-words">{log.message}</span>
+                  </div>
+                ))
+            )}
+          </div>
+        </aside>
       )}
       {/* STANDALONE TANITIM VİDEOSU (GÖZ) — COMPLETELY SEPARATE FROM NORMAL ENTRY */}
       {isAdminUnlocked && introVideoOpen && (

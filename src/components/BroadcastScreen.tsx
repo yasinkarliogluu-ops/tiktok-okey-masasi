@@ -21,10 +21,12 @@ import {
   Tile,
 } from '../types/okey';
 import {
+  clearSpeechQueue,
   playChimeSound,
   playCountdownTickSound,
   playTileClickSound,
-  speakTurkish,
+  setVoiceEnabled,
+  speakTurkishAsync,
   unlockAudioAndSpeech,
   waitForSpeechIdle,
 } from '../utils/audio';
@@ -179,18 +181,8 @@ const SPARKLE_SPOTS = [
   { top: '28%', right: '24%', size: 'w-2 h-2', dur: '2.6s', delay: '1.4s' },
 ];
 
-function formatDurationSpoken(seconds: number): string {
-  if (seconds === 60) return '1 dakika';
-  return `${seconds} saniye`;
-}
-
-function speakSelectionPrompt(names: string[], durationSeconds: number) {
-  if (!names.length) return;
-  const durationLabel = formatDurationSpoken(durationSeconds);
-  speakTurkish(
-    `${names.join(', ')}, profil sayfamdan linki tıklayarak çıkan kodu kopyalayın, yayına yorum olarak yazın, ${durationLabel} süreniz var`
-  );
-}
+const BROADCAST_CODE_PROMPT =
+  'Profil sayfamdan linki tıklayarak çıkan kodu kopyalayın, yayına yorum olarak yazın. 1 dakika süreniz var.';
 
 export function BroadcastScreen({
   activeCode,
@@ -245,16 +237,31 @@ export function BroadcastScreen({
   const [isCountdownSequence, setIsCountdownSequence] = useState(false);
   const [showLiveGame, setShowLiveGame] = useState(false);
 
-  const prevSeatedSignatureRef = useRef('');
+  const [roundTimerActive, setRoundTimerActive] = useState(false);
+
   const prevSeatedIdsRef = useRef<Set<WaitingSeatId>>(new Set());
-  const lastReplacementIdRef = useRef<number | null>(null);
-  const initialSelectionSpokenRef = useRef(false);
+  const lastAnnouncementIdRef = useRef<number | null>(null);
+  const activeAnnouncementIdRef = useRef<number | null>(null);
+  const announcingRef = useRef(false);
+  const mountedRef = useRef(true);
   const countdownStartedRef = useRef(false);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const activeCodeRef = useRef(activeCode);
   const settingsRef = useRef(settings);
   const onCodeIssuedRef = useRef(onCodeIssued);
   const onSeatedSyncRef = useRef(onSeatedPlayersSync);
   const onStartMatchRef = useRef(onStartBroadcastMatch);
+
+  useEffect(() => {
+    activeCodeRef.current = activeCode;
+  }, [activeCode]);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -273,7 +280,11 @@ export function BroadcastScreen({
   }, [onStartBroadcastMatch]);
 
   const issueFreshCodeQuietly = useCallback(() => {
-    fetch('/api/code/issue', { method: 'POST' })
+    fetch('/api/code/issue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ forceNew: true }),
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { code?: string } | null) => {
         if (data?.code) {
@@ -283,13 +294,67 @@ export function BroadcastScreen({
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    issueFreshCodeQuietly();
-  }, [issueFreshCodeQuietly]);
+  // BroadcastScreen stays synced with the real code issued on the server by LinkScreen;
+  // it does NOT overwrite a player's active code simply by mounting.
 
-  // Poll server for TikTok stream state, top-4 like candidates, live votes, round countdown & replacements
+  // Poll server for TikTok stream state, invited candidate announcements, live votes, round countdown & replacements
   useEffect(() => {
     let cancelled = false;
+
+    const runAnnouncementSequence = async (
+      announcementId: number,
+      names: string[]
+    ) => {
+      if (announcingRef.current || names.length === 0) return;
+      announcingRef.current = true;
+      activeAnnouncementIdRef.current = announcementId;
+      try {
+        await waitForSpeechIdle();
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          activeAnnouncementIdRef.current !== announcementId
+        ) {
+          return;
+        }
+        for (const name of names) {
+          if (
+            cancelled ||
+            !mountedRef.current ||
+            activeAnnouncementIdRef.current !== announcementId
+          ) {
+            return;
+          }
+          await speakTurkishAsync(name, { mutedDelayMs: 650 });
+        }
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          activeAnnouncementIdRef.current !== announcementId
+        ) {
+          return;
+        }
+        await speakTurkishAsync(BROADCAST_CODE_PROMPT, { mutedDelayMs: 1200 });
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          activeAnnouncementIdRef.current !== announcementId
+        ) {
+          return;
+        }
+        // Start the 59-58-57 countdown ONLY after speech completely finishes
+        await fetch('/api/broadcast/start-round-timer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ announcementId }),
+        }).catch(() => {});
+      } finally {
+        if (activeAnnouncementIdRef.current === announcementId) {
+          announcingRef.current = false;
+        }
+      }
+    };
+
     const pollStream = async () => {
       try {
         const res = await fetch('/api/tiktok/stream-state');
@@ -304,10 +369,19 @@ export function BroadcastScreen({
           likeLeaderboard?: LikeLeaderboardItem[];
           voteLeaderboard?: VoteLeaderboardItem[];
           roundSecondsLeft?: number;
-          replacementEvent?: { id: number; names: string[] } | null;
+          roundTimerActive?: boolean;
+          announcementEvent?: { id: number; names: string[] } | null;
           allJoinedWaiting?: boolean;
+          latestActiveCode?: string | null;
         };
         if (cancelled) return;
+
+        if (
+          data.latestActiveCode &&
+          data.latestActiveCode !== activeCodeRef.current
+        ) {
+          onCodeIssuedRef.current(data.latestActiveCode);
+        }
 
         setConnected(Boolean(data.connected));
         setConnecting(Boolean(data.connecting));
@@ -330,7 +404,7 @@ export function BroadcastScreen({
         }
 
         const nextSeated = Array.isArray(data.seatedPlayers)
-          ? data.seatedPlayers
+          ? data.seatedPlayers.filter((p) => p.verified && p.joinedWaiting)
           : [];
         const prevIds = prevSeatedIdsRef.current;
         const newlySeated = nextSeated.filter((p) => !prevIds.has(p.seatId));
@@ -349,54 +423,32 @@ export function BroadcastScreen({
         setSeatedPlayers(nextSeated);
         onSeatedSyncRef.current(nextSeated);
 
-        const unverifiedNames = nextSeated
-          .filter((p) => !p.verified)
-          .map((p) => p.name);
-        const signature = nextSeated.map((p) => `${p.seatId}:${p.name}`).join('|');
-
-        if (
-          data.replacementEvent &&
-          data.replacementEvent.id !== lastReplacementIdRef.current &&
-          data.replacementEvent.names.length > 0
-        ) {
-          lastReplacementIdRef.current = data.replacementEvent.id;
-          speakSelectionPrompt(
-            data.replacementEvent.names,
-            settingsRef.current.countdownSeconds
-          );
-          issueFreshCodeQuietly();
-        } else if (
-          !initialSelectionSpokenRef.current &&
-          unverifiedNames.length > 0 &&
-          nextSeated.length >= settingsRef.current.selectedPlayerCount
-        ) {
-          initialSelectionSpokenRef.current = true;
-          speakSelectionPrompt(
-            unverifiedNames,
-            settingsRef.current.countdownSeconds
-          );
-        } else if (
-          !initialSelectionSpokenRef.current &&
-          signature &&
-          signature !== prevSeatedSignatureRef.current &&
-          unverifiedNames.length > 0 &&
-          !settingsRef.current.likeRankingEnabled
-        ) {
-          initialSelectionSpokenRef.current = true;
-          speakSelectionPrompt(
-            unverifiedNames,
-            settingsRef.current.countdownSeconds
-          );
-        }
-        prevSeatedSignatureRef.current = signature;
+        const isTimerActive = Boolean(data.roundTimerActive);
+        setRoundTimerActive(isTimerActive);
 
         if (typeof data.roundSecondsLeft === 'number') {
           const maxDisp = Math.max(0, settingsRef.current.countdownSeconds - 1);
           const disp =
+            !isTimerActive ||
             data.roundSecondsLeft >= settingsRef.current.countdownSeconds
               ? maxDisp
               : data.roundSecondsLeft;
           setSecondsLeft(disp);
+        }
+
+        if (
+          data.announcementEvent &&
+          data.announcementEvent.names.length > 0 &&
+          data.announcementEvent.id !== lastAnnouncementIdRef.current &&
+          !announcingRef.current &&
+          !showLiveGame &&
+          !isCountdownSequence
+        ) {
+          lastAnnouncementIdRef.current = data.announcementEvent.id;
+          void runAnnouncementSequence(
+            data.announcementEvent.id,
+            data.announcementEvent.names
+          );
         }
 
         if (data.allJoinedWaiting && !showLiveGame && !countdownStartedRef.current) {
@@ -414,7 +466,7 @@ export function BroadcastScreen({
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [showLiveGame, issueFreshCodeQuietly]);
+  }, [showLiveGame, isCountdownSequence]);
 
   // Sequential async countdown: Oyun başlıyor -> 9 -> 8 -> 7 -> launch GameTable after 7 finishes
   useEffect(() => {
@@ -457,6 +509,7 @@ export function BroadcastScreen({
 
   const handleConnectStream = async (e: React.FormEvent) => {
     e.preventDefault();
+    setVoiceEnabled(true);
     unlockAudioAndSpeech();
     const cleaned = usernameInput.trim().replace(/^@+/, '');
     if (!cleaned) {
@@ -510,16 +563,19 @@ export function BroadcastScreen({
 
   const handleResetBroadcastRound = async () => {
     unlockAudioAndSpeech();
+    clearSpeechQueue(true);
     try {
       await fetch('/api/tiktok/reset-seats', { method: 'POST' });
     } catch {
       // ignore
     }
     prevSeatedIdsRef.current = new Set();
-    prevSeatedSignatureRef.current = '';
-    initialSelectionSpokenRef.current = false;
+    lastAnnouncementIdRef.current = null;
+    activeAnnouncementIdRef.current = null;
+    announcingRef.current = false;
     countdownStartedRef.current = false;
-    lastReplacementIdRef.current = null;
+    setRoundTimerActive(false);
+    setSecondsLeft(Math.max(0, settingsRef.current.countdownSeconds - 1));
     setSeatedPlayers([]);
     setLikeLeaderboard([]);
     setVoteLeaderboard([]);
@@ -641,7 +697,7 @@ export function BroadcastScreen({
                 const isTopGold = highestVote > 0 && row.votes === highestVote;
                 return (
                   <li
-                    key={row.seatId}
+                    key={row.key || row.seatId}
                     className={`flex items-center justify-between gap-1 rounded px-1.5 py-[1.5px] text-[10.5px] leading-tight transition-all ${
                       isTopGold
                         ? 'bg-amber-400/25 border border-amber-300/85 text-yellow-200 font-extrabold shadow-[0_0_12px_rgba(250,204,21,0.55)]'
@@ -856,7 +912,7 @@ export function BroadcastScreen({
                   </span>
                   <div
                     className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 border text-[13px] font-extrabold tabular-nums ${
-                      secondsLeft <= 10
+                      roundTimerActive && secondsLeft <= 10
                         ? 'bg-rose-950/90 border-rose-400 text-rose-300 animate-pulse'
                         : 'bg-black/75 border-amber-300/75 text-yellow-200'
                     }`}
@@ -868,9 +924,11 @@ export function BroadcastScreen({
             </div>
           </div>
 
-          {/* LUXURY ARMCHAIR SEATS FOR TOP LIKERS */}
+          {/* LUXURY ARMCHAIR SEATS (ONLY VERIFIED PLAYERS WHO TAPPED PROFILE) */}
           {visibleSeats.map((seat) => {
-            const occupant = seatedPlayers.find((p) => p.seatId === seat.id);
+            const occupant = seatedPlayers.find(
+              (p) => p.seatId === seat.id && p.verified && p.joinedWaiting
+            );
             const isSeated = Boolean(occupant);
             const isFlashing = flashSeats[seat.id];
 

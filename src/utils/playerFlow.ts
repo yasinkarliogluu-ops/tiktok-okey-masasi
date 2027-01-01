@@ -8,19 +8,20 @@ import { speakTurkishAsync, TURKISH_COUNTDOWN_WORDS } from './audio';
 export const PLAYER_FLOW_COPY = {
   // Step 1: Link screen intro
   linkIntro:
-    'Yukarıdaki kodu kopyala, TikTok canlı yayına yoruma yaz, 1 dakikan var',
+    'Hoş geldin. 1 dakika süreniz var. Ortadaki kodu üstüne basarak kopyalayınız. TikTok canlı yayına geri gidiniz, yorum kısmına yapıştırınız, gönderiniz. Sonra link sayfasına geri dönünüz.',
   copyButtonLabel: 'Kodu Kopyala',
 
   // Step 2: Code copied
   codeCopiedLabel: 'Kopyalandı',
-  codeCopiedVoice: 'Kod kopyalandı',
+  codeCopiedVoice:
+    'Kod kopyalandı. TikTok canlı yayına geri gidiniz, yorum kısmına yapıştırınız, gönderiniz. Sonra link sayfasına geri dönünüz.',
 
   // Step 4: Checking code
   checkingCode: 'Kod kontrol ediliyor',
   checkingSubtext: 'TikTok yayın yorumları taranıyor...',
 
   // Step 5: Verified profile picture tap prompt
-  verifiedTapPrompt: 'Yukarıdaki resmine tıkla giriş yap',
+  verifiedTapPrompt: 'Kodun doğru. Profil resmine tıkla, masaya otur.',
 
   // Step 6: Waiting room welcome & arrivals
   waitingWelcome: 'Hoş geldin, bekle birazdan oyun başlayacak',
